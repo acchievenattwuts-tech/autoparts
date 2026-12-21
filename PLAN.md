@@ -1487,6 +1487,10 @@
 - [ ] เก็บกวาดข้อมูล: Cross-ref 430 ตัวที่มีชื่อรุ่นรถ/ยี่ห้อปน และคำทั่วไปใน alias OEM ("denso", "12v", "ไดเออร์")
 - [x] 2026-11-16 `57014` ที่ `/api/search/products/autocomplete` (14 พ.ย. 08:05 "0069", 16 พ.ย. 12:56 "5/16"; รวม 4 ครั้งใน 6 วัน): แอดมินกด Enter ในช่องค้นหา `/admin/products` แล้วหน้าผลค้นหากับ dropdown ค้นคำเดียวกันห่างกัน 0.1 วิ (11–16 วิต่อคำขอบน Nano) · เจ้าของเลือกทางเลือก ก: เมื่อส่งฟอร์มค้นหา (Enter / ปุ่มค้นหา) [ProductAutocomplete.tsx](components/shared/ProductAutocomplete.tsx) ยกเลิก dropdown ที่ยังรอ 500 ms และที่กำลังโหลด, ปิดรายการ, และไม่ยิง dropdown ของคำที่ส่งไปแล้วจนกว่าจะพิมพ์คำใหม่หรือคลิกกลับเข้าช่อง (กติกา `keep-submitted` ใน [product-autocomplete-lookup.ts](components/shared/product-autocomplete-lookup.ts)) · ผลค้นหาไม่เปลี่ยน · verify: lint 0 errors, typecheck ผ่าน, tests 3,055/3,055, mojibake ผ่าน · ยังไม่ได้ลองในเบราว์เซอร์ (ต้อง login แอดมิน)
   - ไม่ครอบคลุม: dropdown ที่ยิงไปแล้วก่อนกด Enter (เช่น "00" วันที่ 14) ยังวิ่งบนฐานข้อมูลจนจบ · ถ้ายังเกิดพิจารณา C2(ค)
+- [x] 2026-12-21 ลด Log Ingestion (โควต้า Free 1 GB/เดือน ใช้ไป 0.82 GB): 99% ของบรรทัด log มาจาก pooler ที่เขียน log ทุกครั้งที่เปิด/ปิดการเชื่อมต่อ · เจ้าของเลือก ก+ข:
+  - ก) เพิ่ม `SERankingBacklinksBot` ใน [public-crawler-policy.ts](lib/public-crawler-policy.ts) (403 ที่ `proxy.ts` + `Disallow: /` ใน robots) · ตรวจแล้วไม่พบว่าร้านใช้ SE Ranking
+  - ข) งานรายนาที 3 ตัว (การ์ดสถานะจัดส่ง LINE, งาน AI ของ LINE, ซิงก์สินค้าหน้าร้าน) รวมเป็น cron เดียว `/api/internal/cron/every-minute` · ต่อคิวใช้การเชื่อมต่อเส้นเดียวผ่าน [cron-job-sequence.ts](lib/cron-job-sequence.ts) งานที่ทำเกิน 2 วินาทีไม่บล็อกงานถัดไป · route เดิม 3 ตัวยังเรียกเองได้แต่ไม่อยู่ในตาราง
+  - ยังไม่ทำ: ค) โหลดหน้าสินค้าด้วยการเชื่อมต่อเส้นเดียว (ตอนนี้ 4–5 เส้นต่อการสร้างหน้า) · ง) เช็กล็อกอินแอดมินทุก 60 วินาที
 
 ## ผังชั้นวาง (Shelf map) — ตำแหน่งจัดเก็บสินค้า (2026-10)
 

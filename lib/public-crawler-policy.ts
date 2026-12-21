@@ -11,6 +11,7 @@ export const AGGRESSIVE_BOT_USER_AGENTS = [
   "CCBot",
   "Amazonbot",
   "Diffbot",
+  "SERankingBacklinksBot",
 ] as const;
 
 export const AI_ANSWER_BOT_USER_AGENTS = [

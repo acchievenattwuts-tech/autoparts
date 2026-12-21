@@ -15,6 +15,22 @@ test("recognizes approved answer-engine bots separately from aggressive crawlers
   assert.equal(isAggressiveBotUserAgent("Googlebot/2.1"), false);
 });
 
+test("blocks the SE Ranking backlink crawler without catching search engines or Meta", () => {
+  assert.equal(
+    isAggressiveBotUserAgent(
+      "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)",
+    ),
+    true,
+  );
+  for (const userAgent of [
+    "Mozilla/5.0 (compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm)",
+    "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1)",
+  ]) {
+    assert.equal(isAggressiveBotUserAgent(userAgent), false, userAgent);
+  }
+});
+
 test("allows answer-engine bots on trusted hubs and knowledge content", () => {
   for (const pathname of [
     "/",

@@ -106,7 +106,7 @@ async function captureLineRecipientFromEvent(event: LineWebhookEvent, config: Re
  * webhook can ACK LINE within milliseconds — LINE re-delivers on a slow ACK,
  * and a slow ACK also burns the reply-token window. Every failure is swallowed
  * here (logged + admin-notified downstream); the cron worker
- * (`/api/line/ai-jobs/process`) is the failsafe for any job left PENDING if
+ * (`/api/internal/cron/every-minute`) is the failsafe for any job left PENDING if
  * this background promise crashes mid-flight.
  */
 async function processWebhookInBackground(
