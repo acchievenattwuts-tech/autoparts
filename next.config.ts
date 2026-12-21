@@ -83,6 +83,9 @@ const nextConfig: NextConfig = {
     "@prisma/client",
     "@prisma/client-runtime-utils",
     "@prisma/adapter-pg",
+    // exceljs loads unzipper, pinned to the patched 0.12.5 in package.json "overrides". That version has an
+    // optional require("@aws-sdk/client-s3") we never reach and do not install; bundling it fails the build.
+    "exceljs",
   ],
 
   // The product OG-image route reads its Thai fonts off the filesystem at runtime

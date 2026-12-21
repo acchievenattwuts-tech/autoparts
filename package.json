@@ -156,6 +156,9 @@
   "overrides": {
     "@vercel/cli-config": {
       "zod": "$zod"
+    },
+    "exceljs": {
+      "unzipper": "0.12.5"
     }
   }
 }
