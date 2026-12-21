@@ -235,6 +235,14 @@ const CustomerDetailPage = async ({ params }: { params: Promise<{ id: string }> 
             </p>
           </div>
           <div>
+            <p className="mb-1 text-gray-500 dark:text-slate-400">ค่าจัดส่ง</p>
+            <p className="font-medium text-gray-900 dark:text-slate-100">
+              {customer.defaultShippingFee === null
+                ? "-"
+                : `${Number(customer.defaultShippingFee).toLocaleString("th-TH", { minimumFractionDigits: 2 })} บาท`}
+            </p>
+          </div>
+          <div>
             <p className="mb-1 text-gray-500 dark:text-slate-400">แหล่งที่มา</p>
             <p className="font-medium text-gray-900 dark:text-slate-100">
               {customer.source === "LINE_LIFF" ? "สมัครผ่าน LINE" : "พนักงานเพิ่มในระบบ"}

@@ -1507,6 +1507,8 @@ model Customer {
   source                 String                      @default("ADMIN")
   defaultLatitude        Float?
   defaultLongitude       Float?
+  /// Shipping fee (baht) filled into a new delivery sale of this customer; editable per sale. NULL = not set.
+  defaultShippingFee     Decimal?                    @db.Decimal(10, 2)
   customerTypeId         String?
   customerType           CustomerType?               @relation(fields: [customerTypeId], references: [id])
   lineConversations      LineConversation[]

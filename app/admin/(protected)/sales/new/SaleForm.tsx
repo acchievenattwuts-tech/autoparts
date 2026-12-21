@@ -45,6 +45,7 @@ import SaleLockedLineRow from "./SaleLockedLineRow";
 import SaleRoundingConfirm from "./SaleRoundingConfirm";
 import { buildSaleRoundingRows } from "../sale-rounding";
 import { comparableSaleCreditTerm } from "../sale-credit-term";
+import { initialShippingFee, shippingFeeForCustomerChange } from "../sale-default-shipping-fee";
 import { roundStoredMoney, sumSaleLineTotals } from "@/lib/sale-profit-revenue";
 import {
   isItemQuantityInputValid,
@@ -112,6 +113,7 @@ interface CustomerOption {
   creditTerm:       number | null;
   defaultLatitude:  number | null;
   defaultLongitude: number | null;
+  defaultShippingFee: number | null;
   isActive?: boolean;
   priceTier:        SalePriceTier;
   priceListId:      string | null;
@@ -329,7 +331,12 @@ const SaleForm = ({
         ? getDefaultMarketplaceShippingAddress(channel as ManualMarketplaceChannel)
         : ""),
   );
-  const [shippingFee, setShippingFee]         = useState(initialData?.shippingFee ?? 0);
+  const [shippingFee, setShippingFee]         = useState(() => initialShippingFee({
+    saved: initialData,
+    customer: customers.find((customer) => customer.id === initialData?.customerId),
+    isMarketplace,
+    periodLocked: periodLock !== null,
+  }));
   const [shippingMethod, setShippingMethod]   = useState<string>(initialData?.shippingMethod ?? (isMarketplace ? "OTHER" : "NONE"));
   const [destLat, setDestLat] = useState<number | null>(initialData?.destLatitude ?? null);
   const [destLon, setDestLon] = useState<number | null>(initialData?.destLongitude ?? null);
@@ -841,10 +848,18 @@ const SaleForm = ({
     }
   };
 
+  const fillShippingFeeFromCustomer = (customerId: string) =>
+    setShippingFee((currentFee) => shippingFeeForCustomerChange({
+      currentFee,
+      customer: customerMap.get(customerId),
+      periodLocked: periodLock !== null,
+    }));
+
   const handleCustomerChange = (customerId: string) => {
     const previousSelection = derivePriceSelection(selectedCustomerId);
     const nextSelection = derivePriceSelection(customerId);
     setSelectedCustomerId(customerId);
+    fillShippingFeeFromCustomer(customerId);
     // ราคาผูกกับประเภทลูกค้า — ถ้าระดับราคาเปลี่ยนและมีสินค้าในบิลแล้ว
     // ถามยืนยันก่อนปรับราคาทุกบรรทัดตามประเภทลูกค้าใหม่ (ไม่บังคับทับราคาที่แก้มือ)
     if (
@@ -1086,6 +1101,8 @@ const SaleForm = ({
           quote.products.forEach(rememberProduct);
           setQuotationId(id); setQuotationNo(quote.quotationNo);
           setSelectedCustomerId(quote.data.customerId);
+          // Same customer: keep the fee already on the bill, which may have been edited by hand.
+          if (quote.data.customerId !== selectedCustomerId) fillShippingFeeFromCustomer(quote.data.customerId);
           setCustomerNameOverride(quote.data.customerName); setCustomerPhoneOverride(quote.data.customerPhone);
           setShippingAddress(quote.data.shippingAddress); setCreditTerm(quote.data.creditTerm);
           setDiscount(quote.data.discount); setVatType(quote.data.vatType); setVatRate(quote.data.vatRate);
@@ -1483,6 +1500,11 @@ const SaleForm = ({
                   onValueChange={setShippingFee}
                   className={inputCls}
                 />
+                {quotationLocked && shippingFee > 0 && (
+                  <p className="mt-1 text-xs text-amber-600 dark:text-amber-300">
+                    ใบเสนอราคาไม่มีค่าจัดส่ง — ยอดบิลนี้จะรวมค่าจัดส่งเพิ่มจากที่เสนอไว้
+                  </p>
+                )}
               </div>
               <div>
                 <label className={labelCls}>ประเภทขนส่ง</label>

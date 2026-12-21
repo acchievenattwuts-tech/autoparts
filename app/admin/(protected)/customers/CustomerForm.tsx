@@ -30,6 +30,7 @@ interface CustomerFormProps {
     creditTerm: number | null;
     defaultLatitude: number | null;
     defaultLongitude: number | null;
+    defaultShippingFee: number | null;
     source?: string | null;
     lineUserId?: string | null;
     lineLinkedAt?: Date | null;
@@ -219,6 +220,25 @@ const CustomerForm = ({ customer, customerTypeOptions, defaultCustomerTypeId }: 
             />
             <p className="mt-1 text-xs text-gray-400 dark:text-slate-500">
               จำนวนวันเครดิตสำหรับลูกค้า (ว่างไว้ = ไม่กำหนด)
+            </p>
+          </div>
+
+          <div>
+            <label className={labelCls} htmlFor="customer-default-shipping-fee">ค่าจัดส่ง (บาท)</label>
+            <input
+              id="customer-default-shipping-fee"
+              type="number"
+              name="defaultShippingFee"
+              min={0}
+              step={0.01}
+              inputMode="decimal"
+              defaultValue={customer?.defaultShippingFee ?? ""}
+              onWheel={(e) => e.currentTarget.blur()}
+              className={inputCls}
+              placeholder="ว่างไว้ = ยังไม่กำหนด"
+            />
+            <p className="mt-1 text-xs text-gray-400 dark:text-slate-500">
+              เติมในใบขายเมื่อเลือก &quot;จัดส่ง&quot; และแก้ไขในแต่ละบิลได้
             </p>
           </div>
 

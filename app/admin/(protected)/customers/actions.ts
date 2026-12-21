@@ -10,7 +10,7 @@ import {
 } from "@/lib/audit-log";
 import { db } from "@/lib/db";
 import { invalidateTransactionCustomerOptions } from "@/lib/transaction-options";
-import { AuditAction } from "@/lib/generated/prisma";
+import { AuditAction, type Prisma } from "@/lib/generated/prisma";
 import { requirePermission } from "@/lib/require-auth";
 import { generateCustomerCode } from "@/lib/entity-code";
 import {
@@ -21,6 +21,10 @@ import {
   TAX_ID_MAX_MESSAGE,
 } from "@/lib/tax-id";
 import { CUSTOMER_PHONE_EXAMPLE, normalizeCustomerPhone } from "@/lib/customer-phone";
+
+/** Upper bound of Customer.defaultShippingFee, Decimal(10,2). */
+const MAX_SHIPPING_FEE = 99_999_999.99;
+const SHIPPING_FEE_ERROR = "ค่าจัดส่งต้องเป็นตัวเลขตั้งแต่ 0 ขึ้นไป และมีทศนิยมไม่เกิน 2 ตำแหน่ง";
 
 const customerSchema = z.object({
   name:             z.string().min(1, "กรุณาระบุชื่อลูกค้า").max(100),
@@ -43,6 +47,12 @@ const customerSchema = z.object({
   creditTerm:       z.coerce.number().int().min(0).max(365).optional(),
   defaultLatitude:  z.coerce.number().finite().gte(-90).lte(90).optional(),
   defaultLongitude: z.coerce.number().finite().gte(-180).lte(180).optional(),
+  defaultShippingFee: z.coerce
+    .number(SHIPPING_FEE_ERROR)
+    .min(0, SHIPPING_FEE_ERROR)
+    .max(MAX_SHIPPING_FEE, "ค่าจัดส่งสูงเกินไป")
+    .multipleOf(0.01, SHIPPING_FEE_ERROR)
+    .optional(),
   customerTypeId:   z.preprocess(
     (value) => (value === "" || value == null ? undefined : value),
     z.string().max(50).regex(/^[a-z0-9]+$/, "รหัสประเภทลูกค้าไม่ถูกต้อง").optional(),
@@ -59,6 +69,7 @@ function toAuditCustomer(customer: {
   taxId: string | null;
   note: string | null;
   creditTerm: number | null;
+  defaultShippingFee: Prisma.Decimal | null;
   source: string;
   lineUserId: string | null;
   lineLinkedAt: Date | null;
@@ -75,6 +86,7 @@ function toAuditCustomer(customer: {
     taxId: customer.taxId,
     note: customer.note,
     creditTerm: customer.creditTerm,
+    defaultShippingFee: customer.defaultShippingFee,
     source: customer.source,
     lineUserId: customer.lineUserId,
     lineLinkedAt: customer.lineLinkedAt,
@@ -97,11 +109,14 @@ export async function createCustomer(
     taxId:           normalizeOptionalTaxId(formData.get("taxId")),
     note:            formData.get("note")            || undefined,
     creditTerm:      formData.get("creditTerm")      || undefined,
+    defaultLatitude:  formData.get("defaultLatitude")  || undefined,
+    defaultLongitude: formData.get("defaultLongitude") || undefined,
+    defaultShippingFee: formData.get("defaultShippingFee") || undefined,
     customerTypeId:  formData.get("customerTypeId")  || undefined,
   });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
 
-  const { name, phone, address, shippingAddress, taxId, note, creditTerm, defaultLatitude, defaultLongitude, customerTypeId } = parsed.data;
+  const { name, phone, address, shippingAddress, taxId, note, creditTerm, defaultLatitude, defaultLongitude, defaultShippingFee, customerTypeId } = parsed.data;
   const taxIdError = getTaxIdCheckDigitError(taxId, null);
   if (taxIdError) return { error: taxIdError };
   const code = await generateCustomerCode();
@@ -120,6 +135,7 @@ export async function createCustomer(
         creditTerm:       creditTerm       ?? null,
         defaultLatitude:  defaultLatitude  ?? null,
         defaultLongitude: defaultLongitude ?? null,
+        defaultShippingFee: defaultShippingFee ?? null,
         customerTypeId:   customerTypeId   ?? null,
       },
       select: {
@@ -132,6 +148,7 @@ export async function createCustomer(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -177,11 +194,12 @@ export async function updateCustomer(
     creditTerm:       formData.get("creditTerm")       || undefined,
     defaultLatitude:  formData.get("defaultLatitude")  || undefined,
     defaultLongitude: formData.get("defaultLongitude") || undefined,
+    defaultShippingFee: formData.get("defaultShippingFee") || undefined,
     customerTypeId:   formData.get("customerTypeId")   || undefined,
   });
   if (!parsed.success) return { error: parsed.error.issues[0].message };
 
-  const { name, phone, address, shippingAddress, taxId, note, creditTerm, defaultLatitude, defaultLongitude, customerTypeId } = parsed.data;
+  const { name, phone, address, shippingAddress, taxId, note, creditTerm, defaultLatitude, defaultLongitude, defaultShippingFee, customerTypeId } = parsed.data;
 
   try {
     const requestContext = await getRequestContext();
@@ -197,6 +215,7 @@ export async function updateCustomer(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -223,6 +242,7 @@ export async function updateCustomer(
         creditTerm:       creditTerm       ?? null,
         defaultLatitude:  defaultLatitude  ?? null,
         defaultLongitude: defaultLongitude ?? null,
+        defaultShippingFee: defaultShippingFee ?? null,
         customerTypeId:   customerTypeId   ?? null,
         isActive:         true,
       },
@@ -236,6 +256,7 @@ export async function updateCustomer(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -291,6 +312,7 @@ export async function unlinkCustomerLine(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -320,6 +342,7 @@ export async function unlinkCustomerLine(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -374,6 +397,7 @@ export async function toggleCustomer(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,
@@ -400,6 +424,7 @@ export async function toggleCustomer(
         taxId: true,
         note: true,
         creditTerm: true,
+        defaultShippingFee: true,
         source: true,
         lineUserId: true,
         lineLinkedAt: true,

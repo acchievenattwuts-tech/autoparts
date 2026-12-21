@@ -34,7 +34,14 @@ const EditCustomerPage = async ({ params }: { params: Promise<{ id: string }> })
         title="แก้ไขข้อมูลลูกค้า"
         description={customer.name}
       />
-      <CustomerForm customer={customer} customerTypeOptions={customerTypeOptions} />
+      <CustomerForm
+        // Prisma Decimal cannot cross to a client component.
+        customer={{
+          ...customer,
+          defaultShippingFee: customer.defaultShippingFee === null ? null : Number(customer.defaultShippingFee),
+        }}
+        customerTypeOptions={customerTypeOptions}
+      />
     </div>
   );
 };

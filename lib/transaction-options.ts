@@ -31,7 +31,8 @@ export const activeOrReferencedWhere = (
 // (customers, sales inline create/update, delivery geo update).
 export const TRANSACTION_CUSTOMER_OPTIONS_TAG = "admin-transaction:customer-options";
 
-// Customer Price List metadata plus compatibility tier are JSON-safe; no Decimal.
+// Everything here is JSON-safe except defaultShippingFee (Decimal), which
+// toCustomerOption() turns into a number before it is cached or sent to a client component.
 const CUSTOMER_OPTION_SELECT = {
   id: true,
   name: true,
@@ -41,6 +42,7 @@ const CUSTOMER_OPTION_SELECT = {
   creditTerm: true,
   defaultLatitude: true,
   defaultLongitude: true,
+  defaultShippingFee: true,
   isActive: true,
   customerType: {
     select: {
@@ -53,18 +55,28 @@ const CUSTOMER_OPTION_SELECT = {
   },
 } as const;
 
-const loadActiveTransactionCustomers = async () =>
-  withDbRetry(() =>
+const toCustomerOption = (
+  customer: Prisma.CustomerGetPayload<{ select: typeof CUSTOMER_OPTION_SELECT }>,
+) => ({
+  ...customer,
+  defaultShippingFee:
+    customer.defaultShippingFee === null ? null : Number(customer.defaultShippingFee),
+});
+
+const loadActiveTransactionCustomers = async () => {
+  const customers = await withDbRetry(() =>
     db.customer.findMany({
       where: { isActive: true },
       orderBy: { name: "asc" },
       select: CUSTOMER_OPTION_SELECT,
     }),
   );
+  return customers.map(toCustomerOption);
+};
 
 const getActiveTransactionCustomers = unstable_cache(
   loadActiveTransactionCustomers,
-  ["admin-transaction-customer-options-v1"],
+  ["admin-transaction-customer-options-v2"],
   {
     tags: [TRANSACTION_CUSTOMER_OPTIONS_TAG],
     revalidate: TRANSACTION_OPTIONS_REVALIDATE_SECONDS,
@@ -85,7 +97,7 @@ export const revalidateTransactionCustomerOptions = (): void => {
   revalidateTag(TRANSACTION_CUSTOMER_OPTIONS_TAG, { expire: 0 });
 };
 
-export const getTransactionCustomers = (
+export const getTransactionCustomers = async (
   referencedIds: Array<string | null | undefined> = [],
 ) => {
   const ids = uniqueIds(referencedIds);
@@ -94,11 +106,12 @@ export const getTransactionCustomers = (
   }
   // Edit flows may reference an inactive customer — read live so the referenced
   // record is always included (bypasses the active-only cache).
-  return db.customer.findMany({
+  const customers = await db.customer.findMany({
     where: { OR: [{ isActive: true }, { id: { in: ids } }] },
     orderBy: { name: "asc" },
     select: CUSTOMER_OPTION_SELECT,
   });
+  return customers.map(toCustomerOption);
 };
 
 // Active-supplier dropdown options. Cached because the supplier master changes
