@@ -193,7 +193,7 @@ const CONFIRM_PROMPT_RE =
   /จูนขอเช็กรุ่นรถให้ชัวร์ก่อนนะคะ 🙏 "([^"\n]{1,40})" หมายถึง ([^\n]{1,60}?) ใช่ไหมคะ/u;
 
 /** The customer's words as they are quoted back: one line, no quotes, bounded. */
-const quoteMention = (mention: string): string =>
+export const quoteMention = (mention: string): string =>
   mention.replace(/["“”\r\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_QUOTED_MENTION_LENGTH);
 
 /**
@@ -353,20 +353,21 @@ export type ChatVehicleConfirmationReplay = {
 };
 
 /**
- * Recognises "the shop's last message was our confirmation question and the
- * customer answered with a bare yes or no". Returns the original question (plus the
- * confirmed car on a yes) so the caller can run the normal pipeline on it; null in
- * every other case — a no that names the right car, a new question — which the
- * normal classifier handles with the question in history.
+ * Recognises "the shop's last message was a confirmation question (`parsePrompt`
+ * reads it) and the customer answered with a bare yes or no". Returns the parsed
+ * question and the customer's original message(s) before it; null in every other
+ * case — a no that names the right thing, a new question — which the normal
+ * classifier handles with the question in history. Shared by the car and the part
+ * confirmation.
  *
  * `history` is oldest → newest and may already contain this burst's own messages
  * (Messenger stores them before replying), so customer messages after the question
  * are accepted only when they are the same kind of bare answer.
  */
-export function resolveChatVehicleConfirmationReplay(input: {
-  latestText: string | null | undefined;
-  history: ChatReplyHistoryItem[];
-}): ChatVehicleConfirmationReplay | null {
+export function findChatConfirmationReplay<T>(
+  input: { latestText: string | null | undefined; history: ChatReplyHistoryItem[] },
+  parsePrompt: (text: string | null | undefined) => T | null,
+): { kind: "confirmed" | "rejected"; prompt: T; originalText: string } | null {
   const kind = isChatAffirmativeReply(input.latestText)
     ? "confirmed"
     : isChatNegativeReply(input.latestText)
@@ -388,7 +389,7 @@ export function resolveChatVehicleConfirmationReplay(input: {
   }
   if (promptIndex < 0) return null;
 
-  const prompt = parseChatVehicleConfirmPrompt(history[promptIndex].text);
+  const prompt = parsePrompt(history[promptIndex].text);
   if (!prompt) return null;
 
   const asked: string[] = [];
@@ -401,8 +402,18 @@ export function resolveChatVehicleConfirmationReplay(input: {
     if (text && !HISTORY_PLACEHOLDER_RE.test(text)) asked.unshift(text);
   }
   const originalText = asked.join("\n");
-  if (!originalText) return null;
+  return originalText ? { kind, prompt, originalText } : null;
+}
 
+/** {@link findChatConfirmationReplay} for the car question: the original message plus
+ *  the confirmed car on a yes, the original alone on a no. */
+export function resolveChatVehicleConfirmationReplay(input: {
+  latestText: string | null | undefined;
+  history: ChatReplyHistoryItem[];
+}): ChatVehicleConfirmationReplay | null {
+  const replay = findChatConfirmationReplay(input, parseChatVehicleConfirmPrompt);
+  if (!replay) return null;
+  const { kind, prompt, originalText } = replay;
   return {
     kind,
     mention: prompt.mention,

@@ -1552,6 +1552,16 @@
 - [x] แก้บั๊ก: เพิ่มลูกค้าใหม่แล้วหมุดที่ปักไว้ไม่ถูกบันทึก (`createCustomer` ไม่ได้อ่านพิกัดจากฟอร์ม)
 - [x] Tests: `sale-default-shipping-fee.test.ts`, `customer-delivery-defaults.test.ts`, `transaction-customer-options.test.ts`
 
+## LINE ตอบคอมแอร์ให้ลูกค้าที่ถาม "แผงหน้าไททัน" (2026-12-22)
+
+- บริบท: conv cmq997yj 2026-12-19 ลูกค้าถาม `คอมแอร์ ไททัน` แล้วถาม `แผงหน้าไททัน` · Gemini อ่านเป็นแผงแอร์ถูกแล้ว แต่ตัวกันเดาฝั่ง LINE เทียบแค่ตัวสะกด จึงตัดทิ้งและกลับไปใช้คอมแอร์เดิม · เจ้าของเลือก ข (ก + ถามกลับ), ยืนยันว่า "แผงหน้า" = แผงแอร์เสมอ และให้แก้คำว่า "หลายรุ่น" พร้อมกัน
+- [x] ก: ตัวกันเดานับตารางคำพ้องหมวดหมู่เป็นหลักฐานด้วย (เฉพาะข้อความล่าสุดของลูกค้า) · audit `INQUIRY_FRAME.partCategoryEvidence`
+- [x] ข: ถ้ายังยืนยันไม่ได้ หมวดต่างจากของเดิม และข้อความมีคำที่ระบบไม่รู้จัก → ถาม "หมายถึง แผงแอร์ ใช่ไหมคะ" ไม่ค้น ไม่ส่งแอดมิน ไม่จำอะไหล่เดิม · "ใช่" = ค้นตามที่ยืนยัน, "ไม่ใช่" = ถามชื่ออะไหล่ · ข้อความที่มีแค่รถ/ปี/ราคา ใช้อะไหล่เดิมต่อโดยไม่ถาม (กันบั๊ก 2026-07-25 กลับมา) · audit `PART_MENTION_CONFLICT`, `PART_CONFIRMATION_ACCEPTED/REJECTED`, `AI_PART_MENTION_CONFLICT_ASK` · ไฟล์ [part-mention-conflict.ts](lib/chat-core/part-mention-conflict.ts), [line-webhook-processor.ts](lib/line-webhook-processor.ts)
+- [x] คำตอบที่มีสินค้า 1 รายการห้ามบอกว่ามีหลายรุ่น (คำสั่งใน prompt + ตรวจซ้ำแล้วใช้ข้อความมาตรฐานแทน) ใน [ai-service.ts](lib/chat-core/ai-service.ts) มีผลทั้ง LINE และ Messenger
+- [x] Messenger parity: ไม่มีการจำอะไหล่ข้ามข้อความและไม่มีตัวกันเดาตัวนี้ จึงไม่ต้องเพิ่มการถามกลับ · ได้คำพ้องและกฎ "หลายรุ่น" จากโค้ดร่วม
+- [x] เพิ่มคำพ้องในฐานข้อมูลจริง: [fix-20261222-condenser-panel-alias.ts](prisma/scripts/fix-20261222-condenser-panel-alias.ts) (`แผงหน้า`, `พัดลมแผงหน้า`, `มอเตอร์พัดลมแผงหน้า`, ข้ามหมวด `แผงหน้าปัด`) — APPLIED production 2026-12-22
+- [x] Tests: [chat-part-mention-conflict.golden.test.ts](lib/__tests__/chat-part-mention-conflict.golden.test.ts), LINE +5 ใน `line-webhook-processor.test.ts`, `chat-reply-product-completeness.test.ts` +3
+
 ## How To Use This Repo As AI
 1. อ่าน [AGENTS.md](/D:/autoparts/AGENTS.md) ก่อนเสมอ
 2. อ่านไฟล์นี้เพื่อดู current focus และ source of truth

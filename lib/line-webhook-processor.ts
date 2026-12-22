@@ -57,6 +57,7 @@ import { logChatProductSearchTelemetry } from "@/lib/chat-core/search-telemetry"
 import { normalizeInboundChatQuery } from "@/lib/chat-core/text-normalize";
 import {
   detectChatMultiSubjects,
+  loadActiveCategoryAliasRows,
   type ChatMultiSubjectDetection,
 } from "@/lib/chat-core/multi-subject-detector";
 import {
@@ -186,6 +187,16 @@ import {
   buildChatVehicleMentionAskReply,
   resolveChatVehicleConfirmationReplay,
 } from "@/lib/chat-core/vehicle-mention-conflict";
+import {
+  assessChatPartMentionConflict,
+  buildChatPartConfirmPrompt,
+  buildChatPartMentionAskReply,
+  chatPartHasCategoryEvidence,
+  resolveChatPartConfirmationReplay,
+  type ChatPartConfirmation,
+  type ChatPartMentionConflict,
+} from "@/lib/chat-core/part-mention-conflict";
+import { resolveBrandVariants } from "@/lib/chat-core/brand-variants";
 
 export type LineWebhookProcessorConfig = {
   channelAccessToken: string | null;
@@ -267,6 +278,8 @@ export type LineWebhookProcessorDependencies = {
   resolveGluedKnownQueryIntent?: typeof resolveGluedKnownQueryIntent;
   /** Optional override for the shared LLM + canonical-category multi detector. */
   detectChatMultiSubjects?: typeof detectChatMultiSubjects;
+  /** Optional override; cached CategoryAlias rows for the part-evidence check. */
+  loadCategoryAliasRows?: typeof loadActiveCategoryAliasRows;
   /** Optional override; resolves AI fitment hints to canonical master-data names
    *  for use as precise hard filters in product search. */
   resolveChatFitmentFilters?: typeof resolveChatFitmentFilters;
@@ -1100,6 +1113,8 @@ export type ProcessLineAiReplyInput = {
    *  answered "หมายถึง <car> ใช่ไหมคะ" with a bare yes ("confirmed": `vehicleLabel`
    *  is the car) or a bare no ("rejected": the turn asks which car). */
   vehicleConfirmation?: { kind: "confirmed" | "rejected"; mention: string; vehicleLabel: string } | null;
+  /** The same replay for the part question "<คำลูกค้า> หมายถึง <part> ใช่ไหมคะ". */
+  partConfirmation?: ChatPartConfirmation | null;
   /** Set when at least one image in this turn was not read before the image-read
    *  deadline (lib/chat-core/image-read-deadline.ts). The turn skips classify and
    *  search and goes to an admin ({@link handleImageReadTimeoutHandoff}). */
@@ -1112,6 +1127,8 @@ const COALESCE_ABORTED = "COALESCE_ABORTED" as const;
 
 /** Gate reason when the classifier's model contradicts the car the customer named. */
 const VEHICLE_MENTION_CONFLICT_GATE_REASON = "VEHICLE_MENTION_CONFLICT";
+/** Gate reason when the part the customer named cannot be told apart from the carried one. */
+const PART_MENTION_CONFLICT_GATE_REASON = "PART_MENTION_CONFLICT";
 
 /**
  * B2c — multi-subject answer. Fires when the classifier found ≥2 DISTINCT part
@@ -1522,7 +1539,7 @@ export async function processLineAiReply(
     // confirmed car on a yes, asking which car on a no. Replayed through this same
     // pipeline so every guard and gate still applies; `vehicleConfirmation` stops a
     // second replay and tells the guard what the customer answered.
-    if (input.messageType === LineMessageType.TEXT && !input.vehicleConfirmation) {
+    if (input.messageType === LineMessageType.TEXT && !input.vehicleConfirmation && !input.partConfirmation) {
       const confirmation = resolveChatVehicleConfirmationReplay({ latestText: input.text, history });
       if (confirmation) {
         fireAndForgetAudit(dependencies, {
@@ -1546,6 +1563,30 @@ export async function processLineAiReply(
               mention: confirmation.mention,
               vehicleLabel: confirmation.vehicleLabel,
             },
+          },
+          config,
+          dependencies,
+        );
+      }
+      const partReplay = resolveChatPartConfirmationReplay({ latestText: input.text, history });
+      if (partReplay) {
+        const { replayText, ...partConfirmation } = partReplay;
+        fireAndForgetAudit(dependencies, {
+          conversationId: input.conversation.id,
+          action: partReplay.kind === "confirmed" ? "PART_CONFIRMATION_ACCEPTED" : "PART_CONFIRMATION_REJECTED",
+          payload: {
+            lineEventId: input.lineEventId,
+            mention: partReplay.mention,
+            partLabel: partReplay.partLabel,
+          },
+        });
+        return processLineAiReply(
+          {
+            ...input,
+            text: replayText,
+            textSegments: undefined,
+            route: routeChatIntent({ messageType: LineMessageType.TEXT, text: replayText }),
+            partConfirmation,
           },
           config,
           dependencies,
@@ -1853,8 +1894,10 @@ export async function processLineAiReply(
     const priceAskThisTurn =
       route.intent === LineIntent.PRICE_NEGOTIATION || PRICE_QUESTION_RE.test(input.text ?? "");
 
+    // A customer who just confirmed one part asked for one part: "หน้าคลัทช์คอมแอร์"
+    // must not be split into a clutch and a compressor.
     const multiDetection: ChatMultiSubjectDetection =
-      group === "product"
+      group === "product" && input.partConfirmation?.kind !== "confirmed"
         ? await (dependencies.detectChatMultiSubjects ?? detectChatMultiSubjects)({
             text: processText,
             intent: effectiveSearchIntent,
@@ -1997,6 +2040,10 @@ export async function processLineAiReply(
     // query is built from the same reading, so it carries the same wrong part
     // word — the frame query must drive the search instead.
     let droppedUngroundedClassifierPartType = false;
+    // The customer named a part we cannot ground and that differs from the carried
+    // one (incident 2026-12-19, "แผงหน้าไททัน"): the gate below asks instead of
+    // answering for the carried part.
+    let partMentionConflict: ChatPartMentionConflict | null = null;
     // Set when the contradiction guard below replaced the carried part with the one
     // read off THIS turn's photo. Carried out of the frame block so the post-search
     // promotion step can decide whether the catalog corroborated that read.
@@ -2064,7 +2111,10 @@ export async function processLineAiReply(
       // partType only when it came from a NEW image this turn, OR the customer's own
       // text evidences it. Gated on there being a STORED part to fall back to, so a
       // fresh first-mention (no prior part) still classifies as before.
-      const classifierPartType = guardedSearchIntent?.partType ?? null;
+      // A part the customer just confirmed ("ใช่") replaces whatever the classifier reads.
+      const confirmedPartType =
+        input.partConfirmation?.kind === "confirmed" ? input.partConfirmation.partLabel : null;
+      const classifierPartType = confirmedPartType ?? guardedSearchIntent?.partType ?? null;
       const imagePartType = imageFields?.partType ?? null;
       // The evidence gate below guards against the LLM HALLUCINATING a part for a
       // vehicle-only follow-up. The rule-dictionary path cannot hallucinate — every
@@ -2085,14 +2135,42 @@ export async function processLineAiReply(
       //    (lineValueHasCustomerTypoEvidence), so a typo'd part is kept, not dropped.
       // The hallucination guard still fires when the customer named NO part at all
       // (vehicle-only follow-up): no literal AND no typo evidence → dropped as before.
-      const classifierPartTypeUngrounded = Boolean(
-        !usedRuleIntent &&
-          !sessionStale &&
-          stored?.partType &&
+      const carriedPartType = sessionStale ? null : stored?.partType ?? null;
+      const classifierPartTypeLacksSpelling = Boolean(
+        !confirmedPartType &&
+          !usedRuleIntent &&
+          carriedPartType &&
           classifierPartType &&
           !lineValueHasCustomerEvidence(classifierPartType, processText, history) &&
           !lineValueHasCustomerTypoEvidence(classifierPartType, processText, history),
       );
+      //  - Fix 3: shop slang shares no spelling with the standard word ("แผงหน้า" for
+      //    แผงแอร์), so the CategoryAlias table counts as evidence too. When even that
+      //    is silent but the message holds words we cannot explain, ask the customer.
+      let partCategoryEvidence = false;
+      if (classifierPartTypeLacksSpelling && !imagePartType && carriedPartType && classifierPartType) {
+        const aliasRows = await (dependencies.loadCategoryAliasRows ?? loadActiveCategoryAliasRows)().catch(() => []);
+        partCategoryEvidence = chatPartHasCategoryEvidence(classifierPartType, processText, aliasRows);
+        if (!partCategoryEvidence && isTextTurn) {
+          const turnCarModel = guardedSearchIntent?.carModel ?? stored?.carModel ?? null;
+          partMentionConflict = assessChatPartMentionConflict({
+            classifierPartType,
+            carriedPartType,
+            latestText: processText,
+            vehicleWords: [
+              guardedSearchIntent?.carMentionInLatest,
+              turnCarModel,
+              ...(modelLookup?.get(turnCarModel?.trim().toLowerCase() ?? "") ?? []),
+              ...resolveBrandVariants(guardedSearchIntent?.carBrand ?? stored?.carBrand, brandLookup),
+            ],
+            rows: aliasRows,
+          });
+        }
+      }
+      if (input.partConfirmation?.kind === "rejected") {
+        partMentionConflict = { mention: input.partConfirmation.mention, suggestion: null };
+      }
+      const classifierPartTypeUngrounded = classifierPartTypeLacksSpelling && !partCategoryEvidence;
       const groundedLatestPartType =
         imagePartType ?? (classifierPartTypeUngrounded ? null : classifierPartType);
       // Only a REWRITE poisons the consolidated query: an ungrounded part that
@@ -2128,7 +2206,24 @@ export async function processLineAiReply(
         },
       );
       inquiryFrame = reconciled.frame;
-      frameTopicShift = reconciled.topicShift;
+      // A confirmed part also rebuilds the query from the frame: the classifier may
+      // repeat the misreading the question was about.
+      frameTopicShift = reconciled.topicShift || confirmedPartType !== null;
+      // The carried part is what the customer moved away from. Keeping it would answer
+      // the next detail ("ปี2011") for the old part again.
+      if (partMentionConflict) {
+        inquiryFrame = { ...inquiryFrame, partType: null };
+        fireAndForgetAudit(dependencies, {
+          conversationId: input.conversation.id,
+          action: "PART_MENTION_CONFLICT",
+          payload: {
+            lineEventId: input.lineEventId,
+            mention: partMentionConflict.mention,
+            suggestion: partMentionConflict.suggestion,
+            carriedPartType,
+          },
+        });
+      }
       const droppedStalePartOnVehicleSwitch = reconciled.droppedStalePart;
       // ── Named-but-unreadable vehicle ────────────────────────────────────────
       // The customer wrote a car in THIS message that we could not turn into a
@@ -2261,6 +2356,8 @@ export async function processLineAiReply(
           droppedStalePartOnVehicleSwitch,
           droppedCarriedPartOnVehicleClassSwitch,
           classifierPartType,
+          partCategoryEvidence,
+          partMentionConflict: Boolean(partMentionConflict),
           latestHasProductSpecificity,
           broadInquiryFrame,
           // Measures how often the classifier reports a vehicle mention, whether it
@@ -2488,6 +2585,8 @@ export async function processLineAiReply(
       ? { action: "ask" as const, ask: "need_part" as const, reason: "BROAD_PART_TYPE" }
       : vehicleMentionConflict && !isNonProductTurn
         ? { action: "ask" as const, ask: "need_car" as const, reason: VEHICLE_MENTION_CONFLICT_GATE_REASON }
+      : partMentionConflict && !isNonProductTurn
+        ? { action: "ask" as const, ask: "need_part" as const, reason: PART_MENTION_CONFLICT_GATE_REASON }
       : rawGateDecision?.action === "ask" &&
           rawGateDecision.ask === "need_car" &&
           // A specific identifier lets us skip the "which car?" ask: either the
@@ -3531,6 +3630,21 @@ export async function processLineAiReply(
               classifierModel: vehicleMentionConflict.classifierModel,
               suggestion: vehicleConflictSuggestionLabel,
             },
+          }
+      // The same for the part: confirm our reading of the customer's word, or ask
+      // which part after they rejected it. The AI stays active.
+      : liveMode && gateBlocksSearch && gateDecision?.reason === PART_MENTION_CONFLICT_GATE_REASON && partMentionConflict
+        ? {
+            message: partMentionConflict.suggestion
+              ? buildChatPartConfirmPrompt({
+                  mention: partMentionConflict.mention,
+                  partLabel: partMentionConflict.suggestion,
+                })
+              : buildChatPartMentionAskReply(partMentionConflict.mention),
+            reason: partMentionConflict.suggestion ? "PART_MENTION_CONFIRM_ASK" : "PART_MENTION_ASK",
+            handoff: false,
+            audit: "AI_PART_MENTION_CONFLICT_ASK",
+            auditPayload: { lineEventId: input.lineEventId, ...partMentionConflict },
           }
       : liveMode && gateBlocksSearch && gateDecision?.action === "ask"
         ? {

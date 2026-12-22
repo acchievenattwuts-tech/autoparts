@@ -277,6 +277,8 @@ function createProcessorTestDeps(input?: {
     },
     // Never hit the live LLM fallback in unit tests — keep the flow deterministic.
     correctPartSpelling: async () => null,
+    // Hermetic: the part-evidence check reads CategoryAlias; tests opt in.
+    loadCategoryAliasRows: async () => [],
     // Hermetic: the glued-Thai dictionary fallback reads SearchKeyword; tests opt in.
     resolveGluedKnownQueryIntent: async () => null,
     storeLineAiSuggestion: async (input) => {
@@ -4726,4 +4728,170 @@ test("vehicle mention: without synonym data the check stays out of the way (prev
 
   assert.equal(calls.searches.length, 1);
   assert.ok(!calls.auditActions.includes("VEHICLE_MENTION_CONFLICT"));
+});
+
+// ── Part-mention conflict (incident 2026-12-19) ────────────────────────────────
+// "คอมแอร์ ไททัน" was followed by "แผงหน้าไททัน". The classifier read แผงแอร์ correctly, the
+// spelling-only evidence guard dropped it, and the customer got the compressor again.
+
+const PANEL_CLASSIFIER = {
+  storedFrame: { partType: "คอมแอร์ (Compressor)", carBrand: "Mitsubishi", carModel: "Triton" },
+  consolidatedQuery: "แผงแอร์ Mitsubishi Triton",
+  intentPartType: "แผงแอร์",
+  intentCarModel: "Triton",
+  intentCarMentionInLatest: "ไททัน",
+  intentPartKind: "fitment" as const,
+};
+
+/** Real alias and synonym rows; returns the parts sent to the category resolver. */
+async function usePartMentionFixture(
+  dependencies: LineWebhookProcessorDependencies,
+  options: { withPanelAliases: boolean },
+) {
+  const { CATEGORY_ALIAS_ROWS_2026_12_22, CONDENSER_PANEL_ALIAS_ROWS } = await import(
+    "@/lib/__tests__/fixtures/category-aliases-2026-12-22"
+  );
+  const { matchCategoryAliasRows } = await import("@/lib/category-alias-resolver");
+  const { detectChatMultiSubjectsFromRows } = await import("@/lib/chat-core/multi-subject-detector");
+  // Production has "ไททัน" for Triton; the 2026-10-20 snapshot predates it.
+  const { buildCarModelGroundingLookup, buildCarModelVariantLookup } = await import("@/lib/car-model-alias-cache");
+  const tritonRows = [{ term: "Triton", synonyms: ["ไทรทัน", "ไตรตัน", "ไททัน", "Mitsubishi Triton"] }];
+  dependencies.loadCarModelVariantLookup = async () => buildCarModelVariantLookup(tritonRows);
+  dependencies.loadCarModelGroundingLookup = async () => buildCarModelGroundingLookup(tritonRows);
+  const rows = options.withPanelAliases
+    ? [...CATEGORY_ALIAS_ROWS_2026_12_22, ...CONDENSER_PANEL_ALIAS_ROWS]
+    : CATEGORY_ALIAS_ROWS_2026_12_22;
+  dependencies.loadCategoryAliasRows = async () => rows;
+  dependencies.detectChatMultiSubjects = async (detectInput) => detectChatMultiSubjectsFromRows({ ...detectInput, rows });
+  const resolvedParts: Array<string | null | undefined> = [];
+  dependencies.resolveChatFitmentFilters = async (filterInput) => {
+    resolvedParts.push(filterInput.partType);
+    const match = matchCategoryAliasRows([filterInput.partType], rows);
+    return {
+      ...(match?.kind === "MATCH" ? { categoryName: match.categoryName } : {}),
+      carBrandName: "Mitsubishi",
+      carModelName: "Triton",
+    };
+  };
+  return { resolvedParts };
+}
+
+test("part mention 2026-12-19: \"แผงหน้าไททัน\" after a compressor searches the condenser, without a question", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps(PANEL_CLASSIFIER);
+  await usePartMentionFixture(dependencies, { withPanelAliases: true });
+
+  await processLineWebhookPayload(textPayload("แผงหน้าไททัน"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.equal(calls.searches.length, 1);
+  assert.equal(calls.searchFitmentHints[0]?.categoryName, "คอยล์ร้อน (Condenser)");
+  assert.equal(calls.searchFitmentHints[0]?.carModelName, "Triton");
+  assert.doesNotMatch(calls.searches[0] ?? "", /คอมแอร์/);
+  assert.equal(calls.savedFrames.at(-1)?.partType, "แผงแอร์", "ปี2011 next will be about the condenser");
+  assert.ok(!calls.auditActions.includes("PART_MENTION_CONFLICT"));
+});
+
+test("part mention: slang missing from the alias table is asked about, not answered with the carried part", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps(PANEL_CLASSIFIER);
+  await usePartMentionFixture(dependencies, { withPanelAliases: false });
+  const audits = captureAuditPayloads(dependencies);
+
+  const result = await processLineWebhookPayload(
+    textPayload("แผงหน้าไททัน"),
+    { ...LIVE_CONFIG, receivedAt: new Date() },
+    dependencies,
+  );
+
+  assert.equal(result.repliedCount, 1);
+  assert.equal(calls.searches.length, 0, "no compressor for a panel");
+  assert.match(calls.replies[0]?.text ?? "", /"แผงหน้า" หมายถึง แผงแอร์ ใช่ไหมคะ/);
+  assert.ok(!calls.statePatchTypes.includes("waiting_admin"), "a question, not a hand-off");
+  assert.equal(calls.notifyHandoffs.length, 0);
+  assert.deepEqual(audits.find((audit) => audit.action === "PART_MENTION_CONFLICT")?.payload, {
+    lineEventId: "event-1",
+    mention: "แผงหน้า",
+    suggestion: "แผงแอร์",
+    carriedPartType: "คอมแอร์ (Compressor)",
+  });
+  assert.ok(calls.auditActions.includes("AI_PART_MENTION_CONFLICT_ASK"));
+  const framed = calls.savedFrames.at(-1);
+  assert.equal(framed?.partType, null, "neither the old part nor the guess is remembered");
+  assert.equal(framed?.carModel, "Triton", "the car is kept");
+});
+
+test("part mention: \"ใช่ครับ\" searches the confirmed part once, even when it embeds another part name", async (t) => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { buildChatPartConfirmPrompt } = await import("@/lib/chat-core/part-mention-conflict");
+  // The classifier now misreads the replayed text — the confirmed part must win.
+  const { calls, dependencies } = createProcessorTestDeps({
+    ...PANEL_CLASSIFIER,
+    storedFrame: { partType: null, carBrand: "Mitsubishi", carModel: "Triton" },
+    consolidatedQuery: "คอมแอร์ Triton",
+    intentPartType: "คอมแอร์",
+    intentCarMentionInLatest: null,
+  });
+  const { resolvedParts } = await usePartMentionFixture(dependencies, { withPanelAliases: true });
+  // The category-vs-part check reads the shared alias cache, which has no database here.
+  const { getCachedCategoryAliasRows, invalidateCategoryAliasCache } = await import("@/lib/category-alias-cache");
+  invalidateCategoryAliasCache();
+  await getCachedCategoryAliasRows(dependencies.loadCategoryAliasRows!);
+  t.after(invalidateCategoryAliasCache);
+  dependencies.getRecentLineMessagesForAi = async () =>
+    sessionHistoryRows(
+      ["c", "คอมแอร์ ไททัน"],
+      ["s", "มีคอมแอร์ค่ะ"],
+      ["c", "หน้าคลัสคอมละ"],
+      ["s", buildChatPartConfirmPrompt({ mention: "หน้าคลัสคอม", partLabel: "หน้าคลัทช์คอมแอร์" })],
+    );
+
+  await processLineWebhookPayload(textPayload("ใช่ครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.ok(calls.auditActions.includes("PART_CONFIRMATION_ACCEPTED"));
+  assert.ok(!calls.auditActions.includes("PART_MENTION_CONFLICT"), "not asked twice");
+  assert.equal(calls.searches.length, 1);
+  assert.equal(calls.searchFitmentHints[0]?.categoryName, "หน้าครัช (Compressor Clutch)");
+  assert.ok(resolvedParts.every((part) => part === "หน้าคลัทช์คอมแอร์"));
+  assert.equal(calls.savedFrames.at(-1)?.partType, "หน้าคลัทช์คอมแอร์");
+});
+
+test("part mention: \"ไม่ใช่ครับ\" asks which part and searches nothing", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { buildChatPartConfirmPrompt } = await import("@/lib/chat-core/part-mention-conflict");
+  const { calls, dependencies } = createProcessorTestDeps({
+    ...PANEL_CLASSIFIER,
+    storedFrame: { partType: null, carBrand: "Mitsubishi", carModel: "Triton" },
+  });
+  await usePartMentionFixture(dependencies, { withPanelAliases: false });
+  dependencies.getRecentLineMessagesForAi = async () =>
+    sessionHistoryRows(
+      ["c", "แผงหน้าไททัน"],
+      ["s", buildChatPartConfirmPrompt({ mention: "แผงหน้า", partLabel: "แผงแอร์" })],
+    );
+
+  await processLineWebhookPayload(textPayload("ไม่ใช่ครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.ok(calls.auditActions.includes("PART_CONFIRMATION_REJECTED"));
+  assert.equal(calls.searches.length, 0);
+  assert.match(calls.replies[0]?.text ?? "", /"แผงหน้า" หมายถึงอะไหล่ตัวไหน/);
+  assert.ok(!calls.statePatchTypes.includes("waiting_admin"));
+  assert.equal(calls.savedFrames.at(-1)?.partType, null);
+});
+
+test("part mention: a detail-only follow-up keeps the carried part without a question (July 2026-07-25 case)", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps({
+    ...PANEL_CLASSIFIER,
+    storedFrame: { partType: "แผงแอร์", carBrand: "Mitsubishi", carModel: "Triton" },
+    consolidatedQuery: "ตู้แอร์ Triton 2011",
+    intentPartType: "ตู้แอร์",
+    intentYear: 2011,
+  });
+  await usePartMentionFixture(dependencies, { withPanelAliases: true });
+
+  await processLineWebhookPayload(textPayload("ไททันปี2011ครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.equal(calls.searches.length, 1);
+  assert.equal(calls.searchFitmentHints[0]?.categoryName, "คอยล์ร้อน (Condenser)", "not the evaporator");
+  assert.equal(calls.savedFrames.at(-1)?.partType, "แผงแอร์");
 });

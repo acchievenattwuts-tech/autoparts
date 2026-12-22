@@ -104,6 +104,8 @@ const categoryAliasSeeds: CategoryAliasSeed[] = [
       { alias: "แผงแอร์", priority: 240 },
       { alias: "แผงคอยล์ร้อน", priority: 240 },
       { alias: "แผงหน้าแอร์", priority: 235 },
+      // Shop slang, always the condenser (owner decision 2026-12-22).
+      { alias: "แผงหน้า", priority: 235 },
       { alias: "หม้อน้ำแอร์", priority: 235 },
       { alias: "คอนเดนเซอร์แอร์", priority: 235 },
       { alias: "แผงร้อน", priority: 230 },
@@ -179,6 +181,9 @@ const categoryAliasSeeds: CategoryAliasSeed[] = [
       { alias: "มอเตอร์พัดลม", priority: 210 },
       { alias: "พัดลมหน้าแผง", priority: 220 },
       { alias: "มอเตอร์พัดลมหน้าแผง", priority: 225 },
+      // Longer than the nested condenser alias "แผงหน้า", so the fan wins.
+      { alias: "พัดลมแผงหน้า", priority: 225 },
+      { alias: "มอเตอร์พัดลมแผงหน้า", priority: 225 },
       { alias: "พัดลมหม้อน้ำ", priority: 220 },
       { alias: "พัดลมหน้าเครื่อง", priority: 220 },
       { alias: "พัดลมคอยล์ร้อน", priority: 225 },
@@ -257,6 +262,8 @@ const categoryAliasSeeds: CategoryAliasSeed[] = [
       { alias: "น้ำยาไล่", kind: "SKIP_CATEGORY", priority: 280 },
       { alias: "ล้างคอย", kind: "SKIP_CATEGORY", priority: 280 },
       { alias: "ล้างแผง", kind: "SKIP_CATEGORY", priority: 280 },
+      // The dashboard, not the condenser alias "แผงหน้า".
+      { alias: "แผงหน้าปัด", kind: "SKIP_CATEGORY", priority: 280 },
       { alias: "ล้างระบบแอร์", kind: "SKIP_CATEGORY", priority: 280 },
       { alias: "coil cleaner", kind: "SKIP_CATEGORY", priority: 280 },
       { alias: "condenser cleaner", kind: "SKIP_CATEGORY", priority: 280 },

@@ -192,6 +192,12 @@ export async function generateChatSuggestion(input: {
         reasoningSummary: `Gemini reply omitted matched products; used deterministic list (intent=${input.intent}).`,
       };
     }
+    if (chatReplyOverstatesProductCount(suggestedReply, input.products)) {
+      return {
+        ...fallback,
+        reasoningSummary: `Gemini reply claimed several models for one product; used deterministic list (intent=${input.intent}).`,
+      };
+    }
 
     return {
       suggestedReply,
@@ -552,6 +558,11 @@ function buildLineReplyPrompt(input: {
       // question). Judging fit is the shop's call, not the model's.
       "สำคัญ: ต้องแสดง 'ครบทุกรายการ' ที่ให้มาข้างบน ห้ามคัดออกหรือข้ามรายการใดเอง แม้จะดูไม่ตรงรุ่นรถที่ลูกค้าถาม เพราะการ์ดสินค้าที่ส่งคู่กันจะแสดงครบทุกรายการเสมอ ถ้าข้อความไม่ครบลูกค้าจะเห็นการ์ดที่ไม่มีในข้อความ",
     );
+    if (input.products.length === 1) {
+      lines.push(
+        "สำคัญ: รายการที่พบมีเพียง 1 รายการ ห้ามเขียนว่ามี 'หลายรุ่น' 'หลายรายการ' 'หลายตัว' หรือ 'หลายแบบ' (ตัวอย่าง 'มีหลายรุ่นเลยค่ะ' ใช้ได้เฉพาะเมื่อมีตั้งแต่ 2 รายการขึ้นไป) ให้เปิดด้วยข้อความทำนอง 'มี...ที่ใกล้เคียง 1 รายการค่ะ'",
+      );
+    }
     lines.push(
       [
         "รูปแบบการแสดงรายการสินค้า (ต้องทำตามนี้เป๊ะ เพื่อให้แต่ละรายการแยกชัดอ่านง่าย):",
@@ -658,6 +669,21 @@ export function chatReplyListsEveryProduct(
     const name = product.name?.trim().toLowerCase();
     return !name || haystack.includes(name);
   });
+}
+
+/** "มี…หลายรุ่น" — the shop claiming several options, up to the end of that line. */
+const SEVERAL_OPTIONS_CLAIM_RE = /มี[^\n]{0,80}?หลาย\s*(?:รุ่น|รายการ|ตัว|แบบ|ยี่ห้อ|ตัวเลือก)/u;
+
+/**
+ * True when the reply says the shop has several models while exactly one product is
+ * listed (incident 2026-12-19: "มีคอมแอร์ … หลายรุ่นเลยค่ะ" over a single row — the
+ * model copied the example in its instructions). Pure + exported for unit testing.
+ */
+export function chatReplyOverstatesProductCount(
+  reply: string,
+  products?: ChatProductSummary[] | null,
+): boolean {
+  return products?.length === 1 && SEVERAL_OPTIONS_CLAIM_RE.test(reply);
 }
 
 export function buildConservativeChatSuggestion(input: {

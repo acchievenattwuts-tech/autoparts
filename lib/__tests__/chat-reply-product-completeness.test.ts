@@ -157,3 +157,45 @@ test("the prompt tells the model it may not drop a matched product", async () =>
   assert.match(prompt, /ครบทุกรายการ/, "completeness rule is stated");
   assert.match(prompt, /ตามลำดับที่ให้มาเป๊ะ/, "the pre-existing ordering rule is still there");
 });
+
+// Incident 2026-12-19: "มีคอมแอร์ … หลายรุ่นเลยค่ะ" was sent above a single product.
+const ONE_MATCH = [product("P0149", "คอมแอร์ Mitsubishi Triton")];
+
+async function replyWith(geminiText: string, products: typeof FOUR_MATCHES) {
+  geminiReply = geminiText;
+  const { generateChatSuggestion } = await import("@/lib/chat-core/ai-service");
+  return generateChatSuggestion({
+    intent: LineIntent.PRODUCT_INQUIRY_TEXT,
+    originalText: "คอมแอร์ ไททัน",
+    productSearch: {
+      searched: true,
+      reason: "SEARCHED_PRODUCT_INQUIRY",
+      query: "คอมแอร์ Triton",
+      needsMoreInfo: false,
+      result: { ids: products.map((p) => p.id), total: products.length, mode: "v2", matchReasons: {} },
+    } as Parameters<typeof generateChatSuggestion>[0]["productSearch"],
+    products,
+  });
+}
+
+test("one product: a reply claiming several models is replaced", { skip: moduleMocksUnavailable }, async () => {
+  const result = await replyWith("มีคอมแอร์สำหรับไททันหลายรุ่นเลยค่ะ 😊\n\n1️⃣ A\n🏷️ P0149  |  💰 ฿1,000", ONE_MATCH);
+  assert.doesNotMatch(result.suggestedReply, /หลายรุ่น/);
+  assert.match(result.suggestedReply, /P0149/);
+  assert.match(result.reasoningSummary ?? "", /claimed several models/);
+});
+
+test("one product: an accurate reply, and several products, keep the model's wording", { skip: moduleMocksUnavailable }, async () => {
+  const single = "มีคอมแอร์ที่ใกล้เคียง 1 รายการค่ะ\n\n1️⃣ A\n🏷️ P0149  |  💰 ฿1,000";
+  assert.equal((await replyWith(single, ONE_MATCH)).suggestedReply, single);
+  const several = "มีหลายรุ่นเลยค่ะ\n🏷️ P0240\n🏷️ P0119\n🏷️ P0109\n🏷️ P0419";
+  assert.equal((await replyWith(several, FOUR_MATCHES)).suggestedReply, several);
+});
+
+test("the prompt forbids หลายรุ่น only when one product is listed", async () => {
+  const { buildLineReplyPromptForTest } = await import("@/lib/chat-core/ai-service");
+  const promptFor = (products: typeof FOUR_MATCHES) =>
+    buildLineReplyPromptForTest({ intent: LineIntent.PRODUCT_INQUIRY_TEXT, originalText: "คอมแอร์ ไททัน", products });
+  assert.match(promptFor(ONE_MATCH), /มีเพียง 1 รายการ/);
+  assert.doesNotMatch(promptFor(FOUR_MATCHES), /มีเพียง 1 รายการ/);
+});

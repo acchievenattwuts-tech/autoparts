@@ -144,7 +144,7 @@ export function detectChatMultiSubjectsFromRows(input: {
   };
 }
 
-async function loadActiveCategoryAliasRows(): Promise<CategoryAliasResolverRow[]> {
+export async function loadActiveCategoryAliasRows(): Promise<CategoryAliasResolverRow[]> {
   // Lazy import keeps pure detector tests and channel mocks from opening a DB
   // pool. Production only loads Prisma when mapping evidence is actually needed.
   const { db } = await import("@/lib/db");
