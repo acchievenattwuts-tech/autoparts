@@ -6,10 +6,11 @@
  *
  *   legacy  Previous jwt() relation refresh, retained here only as a read-only
  *           comparison baseline.
- *   current Current jwt() scalar revocation check.
+ *   current What jwt() runs now: validity, role and permissions in one statement.
  *
  * Usage: npm run measure:admin-auth-baseline
  */
+import { loadUserAuthState } from "../lib/auth-user-state";
 import { db } from "../lib/db";
 
 const ITERATIONS = 12;
@@ -61,15 +62,8 @@ const runLegacyJwtCallbackQuery = (userId: string) =>
     },
   });
 
-/** Mirrors the current jwt() callback query in auth.config.ts. */
-const runJwtCallbackQuery = (userId: string) =>
-  db.user.findUnique({
-    where: { id: userId },
-    select: {
-      authVersion: true,
-      isActive: true,
-    },
-  });
+/** The lookup the jwt() callback in auth.config.ts makes, with nothing cached. */
+const runJwtCallbackQuery = (userId: string) => loadUserAuthState(userId, null);
 
 const main = async (): Promise<void> => {
   const user = await db.user.findFirst({
@@ -102,7 +96,7 @@ const main = async (): Promise<void> => {
   }
 
   const legacyStats = summarize({ label: "legacy jwt() relations", timings: legacyTimings });
-  const jwtStats = summarize({ label: "current jwt() scalar revision", timings: jwtTimings });
+  const jwtStats = summarize({ label: "current jwt() single statement", timings: jwtTimings });
 
   for (const stats of [legacyStats, jwtStats]) {
     console.log(

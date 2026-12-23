@@ -14,8 +14,17 @@ const moduleMocksUnavailable =
  * authVersion bump must still read as a revocation. Only the database is faked.
  */
 
-type FakeUser = { authVersion: number; isActive: boolean };
-let row: FakeUser | null;
+const staffRow = {
+  authVersion: 3,
+  isActive: true,
+  role: "STAFF",
+  appRoleId: "role-sales" as string | null,
+  mustChangePassword: false,
+  permissionFingerprint: "sales",
+  appRolePermissionKeys: ["sales.view"],
+  directPermissionKeys: [] as string[],
+};
+let row: typeof staffRow | null;
 let lookupError: Error | null;
 
 type Callbacks = NonNullable<NextAuthConfig["callbacks"]>;
@@ -27,11 +36,9 @@ before(async () => {
   await mock.module("@/lib/db", {
     namedExports: {
       db: {
-        user: {
-          findUnique: async (): Promise<FakeUser | null> => {
-            if (lookupError) throw lookupError;
-            return row;
-          },
+        $queryRaw: async (): Promise<(typeof staffRow)[]> => {
+          if (lookupError) throw lookupError;
+          return row ? [row] : [];
         },
       },
       withDbRetry: async <T>(operation: () => Promise<T>): Promise<T> => operation(),
@@ -53,7 +60,7 @@ beforeEach(async () => {
   if (moduleMocksUnavailable) return;
   const { clearRevocationCache } = await import("@/lib/auth-revocation-cache");
   clearRevocationCache();
-  row = { authVersion: 3, isActive: true };
+  row = staffRow;
   lookupError = null;
 });
 
@@ -86,10 +93,26 @@ test("a valid token is active and not flagged", { skip: moduleMocksUnavailable }
 });
 
 test("a bumped authVersion is a revocation, not a failed check", { skip: moduleMocksUnavailable }, async () => {
-  row = { authVersion: 4, isActive: true };
+  row = { ...staffRow, authVersion: 4 };
   const { session } = await resolveSession(existingToken(3));
   assert.equal(session.user.sessionInvalid, true);
   assert.equal(session.user.sessionCheckFailed, false);
+});
+
+test("the role and permissions in the cookie are replaced by what the database grants", { skip: moduleMocksUnavailable }, async () => {
+  const forged: JWT = {
+    ...existingToken(3),
+    role: "ADMIN",
+    appRoleId: "role-owner",
+    permissions: ["users.view", "sales.view"],
+    mustChangePassword: true,
+  };
+  const { session } = await resolveSession(forged);
+  assert.equal(session.user.sessionInvalid, false);
+  assert.equal(session.user.role, "STAFF");
+  assert.equal(session.user.appRoleId, "role-sales");
+  assert.deepEqual(session.user.permissions, ["sales.view"]);
+  assert.equal(session.user.mustChangePassword, false);
 });
 
 test("a failed lookup stays fail-closed but is flagged as unverified", { skip: moduleMocksUnavailable }, async () => {

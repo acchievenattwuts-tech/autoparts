@@ -1,8 +1,8 @@
 import type { NextAuthConfig } from "next-auth";
-import { db, withDbRetry } from "@/lib/db";
 import { buildAdminForbiddenResponse } from "@/lib/admin-forbidden-response";
 import { decideAdminRouteAccess } from "@/lib/admin-route-access";
-import { isSessionRevoked, type UserAuthState } from "@/lib/auth-revocation-cache";
+import { resolveSessionUser } from "@/lib/auth-revocation-cache";
+import { loadUserAuthState } from "@/lib/auth-user-state";
 
 /**
  * Staff sessions end after 7 idle days (Auth.js default: 30). With the JWT
@@ -11,17 +11,6 @@ import { isSessionRevoked, type UserAuthState } from "@/lib/auth-revocation-cach
  * sessions and has no effect here.
  */
 const SESSION_MAX_AGE_SECONDS = 7 * 24 * 60 * 60;
-
-const loadUserAuthState = (userId: string): Promise<UserAuthState | null> =>
-  withDbRetry(() =>
-    db.user.findUnique({
-      where: { id: userId },
-      select: {
-        authVersion: true,
-        isActive: true,
-      },
-    }),
-  );
 
 export const authConfig: NextAuthConfig = {
   pages: {
@@ -77,12 +66,21 @@ export const authConfig: NextAuthConfig = {
 
       try {
         // Memoized per user for up to 30s; see lib/auth-revocation-cache.ts.
-        token.sessionInvalid = await isSessionRevoked({
+        const current = await resolveSessionUser({
           userId: token.id,
           tokenVersion: token.authVersion,
           load: loadUserAuthState,
         });
+        token.sessionInvalid = current === null;
         token.sessionCheckFailed = false;
+        // What the cookie says about access is never trusted after login: a
+        // forged or outdated token gets the rights the database grants.
+        if (current) {
+          token.role = current.role;
+          token.appRoleId = current.appRoleId;
+          token.permissions = [...current.permissions];
+          token.mustChangePassword = current.mustChangePassword;
+        }
       } catch (error) {
         // Authorization must fail closed when the revocation check cannot run.
         // sessionCheckFailed only tells the idle-tab watcher (lib/admin-session-watch.ts)

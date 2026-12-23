@@ -13,6 +13,7 @@ const moduleMocksUnavailable =
  *
  * - public paths never run auth(): no DB revocation read, no Set-Cookie
  * - /admin paths do, and authorized() now blocks a denied permission with 403
+ * - role and permissions come from the database, not from the cookie
  * - the root POST guard still answers first
  * - the legacy Thai product redirect still points at the NEXTAUTH_URL origin
  */
@@ -25,16 +26,25 @@ const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 process.env.AUTH_SECRET = SECRET;
 process.env.NEXTAUTH_URL = SITE;
 
-type FakeUser = { authVersion: number; isActive: boolean };
+type FakeUser = {
+  authVersion: number;
+  isActive: boolean;
+  role: string;
+  appRoleId: string | null;
+  mustChangePassword: boolean;
+  permissionFingerprint: string;
+  appRolePermissionKeys: string[];
+  directPermissionKeys: string[];
+};
 const users = new Map<string, FakeUser>();
 let userLookups = 0;
 
 const db = {
-  user: {
-    findUnique: async (args: { where: { id: string } }): Promise<FakeUser | null> => {
-      userLookups += 1;
-      return users.get(args.where.id) ?? null;
-    },
+  // loadUserAuthState() is the only raw query here; the user id is its last value.
+  $queryRaw: async (_query: TemplateStringsArray, ...values: unknown[]): Promise<FakeUser[]> => {
+    userLookups += 1;
+    const user = users.get(String(values.at(-1)));
+    return user ? [user] : [];
   },
   product: {
     findFirst: async (args: { where: { id: string } }) =>
@@ -58,7 +68,26 @@ type TokenInput = {
   mustChangePassword?: boolean;
 };
 
+/** The user row an account with these rights has in the database. */
+const userRow = (input: TokenInput): FakeUser => ({
+  authVersion: 1,
+  isActive: true,
+  role: input.role,
+  appRoleId: input.appRoleId ?? null,
+  mustChangePassword: input.mustChangePassword ?? false,
+  permissionFingerprint: JSON.stringify(input),
+  appRolePermissionKeys: input.permissions ?? [],
+  directPermissionKeys: [],
+});
+
+/** Signs a user in: the database row and the cookie agree. */
 async function sessionCookie(input: TokenInput): Promise<string> {
+  users.set(input.id, userRow(input));
+  return encodeCookie(input);
+}
+
+/** A cookie on its own, whatever the database says about that user. */
+async function encodeCookie(input: TokenInput): Promise<string> {
   const token = await encode({
     secret: SECRET,
     salt: COOKIE_NAME,
@@ -120,13 +149,15 @@ beforeEach(async () => {
   clearRevocationCache();
   users.clear();
   userLookups = 0;
-  users.set("staff-sales", { authVersion: 1, isActive: true });
-  users.set("staff-no-role", { authVersion: 1, isActive: true });
-  users.set("owner", { authVersion: 1, isActive: true });
 });
 
-const salesStaff = (): Promise<string> =>
-  sessionCookie({ id: "staff-sales", role: "STAFF", appRoleId: "role-sales", permissions: ["workboard.view", "sales.view"] });
+const SALES_STAFF: TokenInput = {
+  id: "staff-sales",
+  role: "STAFF",
+  appRoleId: "role-sales",
+  permissions: ["workboard.view", "sales.view"],
+};
+const salesStaff = (): Promise<string> => sessionCookie(SALES_STAFF);
 
 test("public pages and images never run auth(): no DB lookup, no refreshed session cookie", { skip: moduleMocksUnavailable }, async () => {
   const cookie = await salesStaff();
@@ -209,7 +240,7 @@ test("staff without an app role and admins without a knowledge grant are blocked
 
 test("users holding the page's own permission still get through", { skip: moduleMocksUnavailable }, async () => {
   const marketplaceOperator = await sessionCookie({
-    id: "staff-sales",
+    id: "staff-marketplace",
     role: "STAFF",
     appRoleId: "role-marketplace",
     permissions: ["marketplace.manage"],
@@ -218,11 +249,21 @@ test("users holding the page's own permission still get through", { skip: module
   assert.ok(continues(await callProxy(`${SITE}/admin/sales`, { cookie: await salesStaff() })));
 });
 
+test("a cookie claiming more rights than the database grants gets only the database's", { skip: moduleMocksUnavailable }, async () => {
+  users.set("staff-sales", userRow(SALES_STAFF));
+  const forgedAdmin = await encodeCookie({ ...SALES_STAFF, role: "ADMIN" });
+  const forgedPermission = await encodeCookie({ ...SALES_STAFF, permissions: ["audit_log.view", "users.view"] });
+  for (const cookie of [forgedAdmin, forgedPermission]) {
+    assert.equal((await callProxy(`${SITE}/admin/audit-log`, { cookie })).status, 403);
+    assert.ok(continues(await callProxy(`${SITE}/admin/sales`, { cookie })));
+  }
+});
+
 test("a disabled user is rejected once the 30s memo expires", { skip: moduleMocksUnavailable }, async () => {
   const cookie = await salesStaff();
   assert.ok(continues(await callProxy(`${SITE}/admin/sales`, { cookie })));
 
-  users.set("staff-sales", { authVersion: 1, isActive: false });
+  users.set("staff-sales", { ...userRow(SALES_STAFF), isActive: false });
   const { clearRevocationCache } = await import("@/lib/auth-revocation-cache");
   clearRevocationCache(); // stands in for the 30s TTL; the TTL itself is unit-tested
   const response = await callProxy(`${SITE}/admin/sales`, { cookie });

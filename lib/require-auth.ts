@@ -54,10 +54,10 @@ export const getSessionPermissionContext = async (): Promise<{
 /**
  * Permission keys carried by the session.
  *
- * The jwt() callback in auth.config.ts re-reads appRole + direct grants from the
- * DB on every `auth()` call and rewrites `token.permissions` before the session
- * is handed back, so these keys are exactly as fresh as a separate
- * `getUserPermissionKeys()` query would be — without the extra round-trip.
+ * The jwt() callback in auth.config.ts replaces the role and permissions stored
+ * in the cookie with what the DB grants (memoized for up to 30s per user, see
+ * lib/auth-revocation-cache.ts) before the session is handed back, so there is
+ * no need for a separate `getUserPermissionKeys()` query here.
  * Keys that are no longer in the catalog can never match a `PermissionKey`
  * argument, so no filtering is needed for the membership check.
  */
