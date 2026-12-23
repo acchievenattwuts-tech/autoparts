@@ -1,0 +1,52 @@
+# Security fixes: opened as soon as an advisory has a fix. This part also needs
+# "Dependabot alerts" and "Dependabot security updates" switched on in
+# GitHub > Settings > Advanced Security.
+# Routine updates: one grouped pull request a month, no majors.
+#
+# Dependabot branches are not deployed on Vercel (vercel.json): a preview build
+# would run a new package version next to the project's environment variables
+# and read the production database. CI has no build step, so before merging run
+# `npx next build --webpack --experimental-build-mode compile` on the branch.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: monthly
+      time: "09:00"
+      timezone: Asia/Bangkok
+    # Compromised releases are usually pulled within days.
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      npm-minor-and-patch:
+        applies-to: version-updates
+        patterns: ["*"]
+      npm-security:
+        applies-to: security-updates
+        patterns: ["*"]
+    # `update-types` rules hold back routine updates only, never security fixes.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Pinned to exact versions that are upgraded together, by hand, with a full build.
+      - dependency-name: next
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: eslint-config-next
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+      - dependency-name: sharp
+        update-types: ["version-update:semver-minor", "version-update:semver-patch"]
+
+  # Actions are pinned to a commit; Dependabot moves the commit and the version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      time: "09:00"
+      timezone: Asia/Bangkok
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns: ["*"]

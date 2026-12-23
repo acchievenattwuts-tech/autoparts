@@ -1562,6 +1562,14 @@
 - [x] เพิ่มคำพ้องในฐานข้อมูลจริง: [fix-20261222-condenser-panel-alias.ts](prisma/scripts/fix-20261222-condenser-panel-alias.ts) (`แผงหน้า`, `พัดลมแผงหน้า`, `มอเตอร์พัดลมแผงหน้า`, ข้ามหมวด `แผงหน้าปัด`) — APPLIED production 2026-12-22
 - [x] Tests: [chat-part-mention-conflict.golden.test.ts](lib/__tests__/chat-part-mention-conflict.golden.test.ts), LINE +5 ใน `line-webhook-processor.test.ts`, `chat-reply-product-completeness.test.ts` +3
 
+## เพิ่มความปลอดภัย: การต่อฐานข้อมูล สิทธิ์ผู้ใช้ และแพ็กเกจ (2026-12-23)
+
+- บริบท: เจ้าของสั่งตรวจความปลอดภัยทั้งเว็บ แล้วเคาะทำข้อ S3, S5, S9
+- [x] S3: ทุกการต่อ Postgres ของ Supabase ใช้ TLS และตรวจใบรับรองกับ root CA ของ Supabase ผ่าน `databaseConnection()` ใน [db-tls.ts](lib/db-tls.ts) ทั้งแอปและ 33 สคริปต์ · ค่า `sslmode` ใน URL ลดระดับไม่ได้ · ฐานข้อมูลในเครื่องไม่เปลี่ยน · สายหลุดระหว่างเริ่ม TLS นับเป็น error ชั่วคราวที่ retry ได้
+- [x] S5: บทบาท สิทธิ์ และการบังคับเปลี่ยนรหัสผ่าน อ่านจากฐานข้อมูลแทนค่าใน cookie ด้วยคำสั่งเดียว ([auth-user-state.ts](lib/auth-user-state.ts)) จำไว้ไม่เกิน 30 วินาทีเท่ากับการเช็ก session เดิม
+- [x] S9: `es-toolkit` 1.54.0 · ตรึง GitHub Actions ด้วย commit SHA · เพิ่ม [dependabot.yml](.github/dependabot.yml) และไม่ให้ Vercel build branch ของ Dependabot
+- [x] Tests: `db-tls.test.ts`, `auth-user-state.golden.test.ts`, เพิ่มเคส cookie ปลอมใน `proxy-auth-gate.test.ts` และ `auth-session-check-failed.test.ts`
+
 ## How To Use This Repo As AI
 1. อ่าน [AGENTS.md](/D:/autoparts/AGENTS.md) ก่อนเสมอ
 2. อ่านไฟล์นี้เพื่อดู current focus และ source of truth
