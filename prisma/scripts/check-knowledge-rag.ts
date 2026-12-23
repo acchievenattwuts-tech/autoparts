@@ -17,6 +17,7 @@ import {
   knowledgeHardNegativeGoldenCases,
   knowledgeRetrievalGoldenCases,
 } from "./knowledge-rag-golden-cases";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is required to check Knowledge RAG.");
@@ -86,7 +87,7 @@ async function retrieve(
 }
 
 async function main(): Promise<void> {
-  const pool = new Pool({ connectionString, max: 1 });
+  const pool = new Pool({ ...databaseConnection(connectionString), max: 1 });
   const policy = getProductionKnowledgeRetrievalPolicy();
   let retrievalPassed = 0;
   let baselinePassed = 0;

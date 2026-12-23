@@ -3,6 +3,7 @@ import "dotenv/config";
 import { Client } from "pg";
 import * as fs from "fs";
 import * as path from "path";
+import { databaseConnection } from "../../lib/db-tls";
 
 const TABLES = [
   "Product",
@@ -59,7 +60,7 @@ async function main() {
     throw new Error("DATABASE_URL is not set");
   }
 
-  const client = new Client({ connectionString });
+  const client = new Client(databaseConnection(connectionString));
   await client.connect();
 
   try {

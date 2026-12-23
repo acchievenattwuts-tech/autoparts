@@ -23,6 +23,7 @@
  * Read-only: every statement runs inside a transaction that is ROLLED BACK.
  */
 import { Pool, type PoolClient } from "pg";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -172,7 +173,7 @@ async function main(): Promise<void> {
   const oldClause = buildOldClause();
   const newClause = buildNewClause();
 
-  const pool = new Pool({ connectionString, max: 1, connectionTimeoutMillis: 8_000 });
+  const pool = new Pool({ ...databaseConnection(connectionString), max: 1, connectionTimeoutMillis: 8_000 });
   const client = await pool.connect();
 
   let allIdentical = true;

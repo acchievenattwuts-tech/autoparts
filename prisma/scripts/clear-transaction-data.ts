@@ -22,6 +22,7 @@ import {
   DESTRUCTIVE_DB_OVERRIDE_ENV,
   checkDestructiveDbTarget,
 } from "../../lib/destructive-db-script-guard";
+import { databaseConnection } from "../../lib/db-tls";
 
 const TRANSACTION_TIMEOUT_MS = 120_000;
 
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
   }
 
   const db = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }),
+    adapter: new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 }),
   });
   try {
     await run(db, execute, check.target);

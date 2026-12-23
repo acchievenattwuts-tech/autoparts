@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) throw new Error("DATABASE_URL is required to set up Knowledge RAG.");
@@ -140,7 +141,7 @@ ALTER TABLE knowledge_rag_gap_signals ENABLE ROW LEVEL SECURITY;
 `;
 
 async function main(): Promise<void> {
-  const pool = new Pool({ connectionString, max: 1 });
+  const pool = new Pool({ ...databaseConnection(connectionString), max: 1 });
   try {
     await pool.query(setupSql);
     console.log("Knowledge RAG schema is ready.");

@@ -30,10 +30,11 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, Prisma } from "../../lib/generated/prisma";
 import { recalculateStockCard } from "../../lib/stock-card";
 import { allocatePurchaseLandedCost } from "../../lib/purchase-inventory-cost";
+import { databaseConnection } from "../../lib/db-tls";
 
 const DRY_RUN = process.argv.includes("--dry-run");
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 });
+const adapter = new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 });
 const db = new PrismaClient({ adapter });
 
 /** Purchases this script may re-allocate: no separate VAT (see the header comment). */

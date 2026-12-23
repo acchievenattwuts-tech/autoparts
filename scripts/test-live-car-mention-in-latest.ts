@@ -31,6 +31,7 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../lib/generated/prisma";
 import { extractChatSearchIntent, type ChatReplyHistoryItem } from "../lib/chat-core/ai-service";
 import { normalizeSearchText } from "../lib/search-normalization";
+import { databaseConnection } from "../lib/db-tls";
 
 const DEFAULT_DAYS = 30;
 /** Same window the processor feeds the classifier. */
@@ -38,7 +39,7 @@ const HISTORY_TURNS = 10;
 /** Gap that ends a conversation session — mirrors SESSION_IDLE_MS. */
 const SESSION_IDLE_MS = 120 * 60_000;
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL! });
+const adapter = new PrismaPg(databaseConnection(process.env.DATABASE_URL));
 const db = new PrismaClient({ adapter });
 
 type FramePayload = {

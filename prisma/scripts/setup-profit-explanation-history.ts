@@ -1,4 +1,5 @@
 import { Client } from "pg";
+import { databaseConnection } from "../../lib/db-tls";
 
 async function main() {
   const databaseUrl = process.env.DATABASE_URL;
@@ -6,7 +7,7 @@ async function main() {
     throw new Error("DATABASE_URL is required");
   }
 
-  const client = new Client({ connectionString: databaseUrl });
+  const client = new Client(databaseConnection(databaseUrl));
   await client.connect();
 
   try {

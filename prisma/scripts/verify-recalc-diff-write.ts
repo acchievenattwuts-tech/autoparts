@@ -27,6 +27,7 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, Prisma } from "../../lib/generated/prisma";
 import { recalculateStockCard, sortRowsForReplay } from "../../lib/stock-card";
+import { databaseConnection } from "../../lib/db-tls";
 
 const QTY_SCALE = 4; // StockCard.qtyBalance Decimal(12,4)
 const PRICE_SCALE = 4; // StockCard.priceBalance / priceOut Decimal(10,4)
@@ -41,7 +42,7 @@ function arg(name: string): string | undefined {
   return hit ? hit.split("=")[1] : undefined;
 }
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 });
+const adapter = new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 });
 const db = new PrismaClient({ adapter });
 
 // Same prediction the engine uses: Postgres rounds numeric half away from zero.

@@ -1,4 +1,5 @@
 import { Pool } from "pg";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -22,7 +23,7 @@ ALTER TABLE public."ContentAuditLog" ENABLE ROW LEVEL SECURITY;
 
 async function main() {
   const pool = new Pool({
-    connectionString,
+    ...databaseConnection(connectionString),
     max: 1,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,

@@ -3,6 +3,7 @@ import path from "node:path";
 import { config as loadEnv } from "dotenv";
 import { PrismaPg } from "@prisma/adapter-pg";
 import generatedPrisma from "../lib/generated/prisma/index.js";
+import { databaseConnection } from "../lib/db-tls.ts";
 
 const { PrismaClient } = generatedPrisma;
 
@@ -232,7 +233,7 @@ async function main() {
   const args = parseArgs(process.argv.slice(2));
   if (!process.env.DATABASE_URL) fail("DATABASE_URL is required");
   const db = new PrismaClient({
-    adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 }),
+    adapter: new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 }),
   });
   try {
     const plan = await loadPlan(db);

@@ -23,6 +23,7 @@ import {
   DESTRUCTIVE_DB_OVERRIDE_ENV,
   checkDestructiveDbTarget,
 } from "../../lib/destructive-db-script-guard";
+import { databaseConnection } from "../../lib/db-tls";
 
 const TARGET_TABLES = [
   "WarrantyClaimLot",
@@ -145,7 +146,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const client = new Client({ connectionString });
+  const client = new Client(databaseConnection(connectionString));
   await client.connect();
 
   try {

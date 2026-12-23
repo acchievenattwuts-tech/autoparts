@@ -21,9 +21,10 @@ import {
   refreshProductPurchaseLastFields,
   buildProductPurchaseLastSnapshots,
 } from "../../lib/product-purchase-last";
+import { databaseConnection } from "../../lib/db-tls";
 
 const ROLLBACK = "__verify_rollback__";
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 });
+const adapter = new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 });
 const db = new PrismaClient({ adapter });
 
 async function rolledBack<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {

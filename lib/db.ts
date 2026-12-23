@@ -1,4 +1,5 @@
 import { FluidPrismaPg } from "./db-pool";
+import { databaseConnection } from "./db-tls";
 import { PrismaClient, Prisma } from "./generated/prisma";
 
 const globalForPrisma = globalThis as unknown as {
@@ -106,7 +107,7 @@ function createPrismaClient() {
 
   // Pass PoolConfig directly to avoid type conflict between pg versions
   const adapter = new FluidPrismaPg({
-    connectionString,
+    ...databaseConnection(connectionString),
     max: connectionLimit,
     idleTimeoutMillis,
     connectionTimeoutMillis,
@@ -143,8 +144,12 @@ globalForPrisma.prisma = db;
 // arrives as a DriverAdapterError before any statement is sent, so it belongs to
 // the same retry-safe class even though the wording shares nothing with the
 // node-postgres messages above.
+//
+// "disconnected before secure TLS connection was established" is Node's wording
+// when the pooler drops the socket during the TLS handshake (lib/db-tls.ts) —
+// the same drop reads "Connection terminated unexpectedly" without TLS.
 const TRANSIENT_DB_ERROR_PATTERN =
-  /connection terminated|connection timeout|timeout exceeded when trying to connect|ECONNRESET|Connection ended|too many connections|Closed the connection|is not queryable|EAUTHTIMEOUT|timeout while waiting for message/i;
+  /connection terminated|connection timeout|timeout exceeded when trying to connect|ECONNRESET|Connection ended|too many connections|Closed the connection|is not queryable|EAUTHTIMEOUT|timeout while waiting for message|before secure TLS connection was established/i;
 
 // node-postgres throws exactly "timeout exceeded when trying to connect" when a
 // caller waits longer than `connectionTimeoutMillis` for a free pool slot — the

@@ -17,6 +17,7 @@ import {
   knowledgeHardNegativeGoldenCases,
   knowledgeRetrievalGoldenCases,
 } from "./knowledge-rag-golden-cases";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -380,7 +381,7 @@ function passesGate(candidate: Evaluation, baseline: Evaluation): boolean {
 }
 
 async function main(): Promise<void> {
-  const pool = new Pool({ connectionString, max: 1 });
+  const pool = new Pool({ ...databaseConnection(connectionString), max: 1 });
   try {
     const rows = await pool.query<DatabaseChunk>(
       `SELECT id, source_ref, title, section_heading, content, answer_scope, search_text,

@@ -20,9 +20,10 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient, Prisma } from "../../lib/generated/prisma";
 import { reversePurchaseLotBalance } from "../../lib/lot-control";
+import { databaseConnection } from "../../lib/db-tls";
 
 const ROLLBACK = "__verify_rollback__";
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 });
+const adapter = new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 });
 const db = new PrismaClient({ adapter });
 
 const sqlText = (v: string | null) => (v === null ? "NULL" : `'${v.replace(/'/g, "''")}'`);

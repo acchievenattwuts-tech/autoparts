@@ -12,9 +12,10 @@ import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../lib/generated/prisma";
 import * as fs from "fs";
 import * as path from "path";
+import { databaseConnection } from "../../lib/db-tls";
 
 const adapter = new PrismaPg({
-  connectionString: process.env.DATABASE_URL,
+  ...databaseConnection(process.env.DATABASE_URL),
   max: 1,
 });
 const db = new PrismaClient({ adapter });

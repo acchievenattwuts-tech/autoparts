@@ -12,10 +12,11 @@
 
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../lib/generated/prisma";
+import { databaseConnection } from "../../lib/db-tls";
 
 const DRY_RUN = process.argv.includes("--dry-run");
 
-const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL, max: 1 });
+const adapter = new PrismaPg({ ...databaseConnection(process.env.DATABASE_URL), max: 1 });
 const db = new PrismaClient({ adapter });
 
 type PreviewRow = {

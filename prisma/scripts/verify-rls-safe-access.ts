@@ -1,5 +1,6 @@
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../../lib/generated/prisma";
+import { databaseConnection } from "../../lib/db-tls";
 
 const connectionString = process.env.DATABASE_URL;
 
@@ -9,7 +10,7 @@ if (!connectionString) {
 
 async function main() {
   const adapter = new PrismaPg({
-    connectionString,
+    ...databaseConnection(connectionString),
     max: 1,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 5_000,

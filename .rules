@@ -259,7 +259,7 @@ Follow the SEO rollout plan in `PLAN.md` strictly. Do not skip phases or bundle 
 ## 15. Absolute prohibitions
 
 - Never edit `lib/generated/prisma/*` — auto-generated. This holds for shell redirects too; the write hook only guards `Write`/`Edit`.
-- Never import `pg.Pool` directly — use `PrismaPg({ connectionString, ... })`.
+- Never import `pg.Pool` directly — use `PrismaPg({ ...databaseConnection(url), ... })` with `databaseConnection` from `lib/db-tls.ts`, which turns on verified TLS for Supabase.
 - Never use `any`.
 - Never commit `.env`, `.env.local`, or any file containing secrets.
 - Never write raw delete / drop / truncate without an explicit instruction.

@@ -9,6 +9,7 @@
  */
 import { PrismaPg } from "@prisma/adapter-pg";
 import { PrismaClient } from "../lib/generated/prisma";
+import { databaseConnection } from "../lib/db-tls";
 
 const STOCK_TAKE = 1000;
 
@@ -16,7 +17,7 @@ const buildClient = () => {
   const connectionString = process.env.DATABASE_URL;
   if (!connectionString) throw new Error("DATABASE_URL is not set");
   return new PrismaClient({
-    adapter: new PrismaPg({ connectionString }),
+    adapter: new PrismaPg(databaseConnection(connectionString)),
     log: [{ emit: "event", level: "query" }],
   });
 };

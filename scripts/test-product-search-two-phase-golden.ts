@@ -18,6 +18,7 @@
  */
 import { PrismaClient } from "@/lib/generated/prisma";
 import { FluidPrismaPg } from "@/lib/db-pool";
+import { databaseConnection } from "@/lib/db-tls";
 
 type QueryEvent = { query: string; params: string };
 type Row = Record<string, unknown>;
@@ -46,7 +47,7 @@ const EDGE_QUERIES = [
 const events: QueryEvent[] = [];
 const client = new PrismaClient({
   adapter: new FluidPrismaPg({
-    connectionString: process.env.DATABASE_URL ?? "",
+    ...databaseConnection(process.env.DATABASE_URL),
     max: 2,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 15_000,
