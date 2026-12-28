@@ -1,5 +1,5 @@
 import { db } from "@/lib/db";
-import { DocStatus } from "@/lib/generated/prisma";
+import { AuditAction, DocStatus, type Prisma } from "@/lib/generated/prisma";
 
 /**
  * Customer linkage policy for LINE conversations.
@@ -20,6 +20,9 @@ export type LineCustomerLinkage = {
   customer: { id: string; name: string; phone: string | null } | null;
 };
 
+/** `AuditLog.meta.operation` values written by the admin link-customer route. */
+const MANUAL_LINK_OPERATIONS = ["LINK_CUSTOMER", "UNLINK_CUSTOMER"] as const;
+
 export async function resolveLineCustomerLinkage(input: {
   lineUserId: string;
 }): Promise<LineCustomerLinkage> {
@@ -37,6 +40,49 @@ export async function resolveLineCustomerLinkage(input: {
   }
 
   return { state: "unlinked", customerId: null, customer: null };
+}
+
+function readAuditCustomerId(after: Prisma.JsonValue | undefined): string | null {
+  if (typeof after !== "object" || after === null || Array.isArray(after)) return null;
+  return typeof after.customerId === "string" ? after.customerId : null;
+}
+
+/**
+ * True when this LINE user belongs to an active shop customer: the customer linked
+ * their phone in LINE (Customer.lineUserId), or an admin linked the conversation by
+ * hand. A missing customer type does not matter — unlike the price tier, which
+ * reports such a customer as UNLINKED.
+ *
+ * `LineConversation.customerId` alone is not proof: message ingest copies the
+ * phone-linked customer into it and nothing clears it when that link is removed. So
+ * it only counts when the latest manual link/unlink in the audit log set this value.
+ */
+export async function isLineCustomerLinked(input: {
+  lineUserId: string;
+  conversationId: string;
+}): Promise<boolean> {
+  const linkage = await resolveLineCustomerLinkage({ lineUserId: input.lineUserId });
+  if (linkage.state === "linked") return true;
+
+  const conversation = await db.lineConversation.findUnique({
+    where: { id: input.conversationId },
+    select: { customerId: true, customer: { select: { isActive: true } } },
+  });
+  if (!conversation?.customerId || !conversation.customer?.isActive) return false;
+
+  const lastManualChange = await db.auditLog.findFirst({
+    where: {
+      entityType: "LineConversation",
+      entityId: input.conversationId,
+      action: AuditAction.UPDATE,
+      OR: MANUAL_LINK_OPERATIONS.map((operation) => ({
+        meta: { path: ["operation"], equals: operation },
+      })),
+    },
+    orderBy: { createdAt: "desc" },
+    select: { after: true },
+  });
+  return readAuditCustomerId(lastManualChange?.after) === conversation.customerId;
 }
 
 /**

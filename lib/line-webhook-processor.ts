@@ -129,6 +129,15 @@ import {
 } from "@/lib/chat-core/admin-only-knowledge";
 import { recordKnowledgeRagHumanOnlySignal } from "@/lib/chat-core/knowledge-rag";
 import { buildChatShopInfoMessage } from "@/lib/chat-core/shop-info";
+import { isLineCustomerLinked } from "@/lib/line-customer-linkage";
+import {
+  LINE_CUSTOMER_LINK_CHECK_FAILED_AUDIT_ACTION,
+  LINE_UNLINKED_GREETING_REASON,
+  LINE_UNLINKED_GREETING_REPLY,
+  LINE_UNLINKED_PRODUCT_HANDOFF_AUDIT_ACTION,
+  LINE_UNLINKED_PRODUCT_HANDOFF_REASON,
+  LINE_UNLINKED_PRODUCT_HANDOFF_REPLY,
+} from "@/lib/line-unlinked-customer";
 import { getPublicSiteConfig } from "@/lib/site-config";
 import { isLineGroupOrRoomEvent, isLinePipelineEvent, normalizeLineWebhookEvents } from "@/lib/line-webhook-events";
 import { notifyLineOaNeedsAdmin } from "@/lib/notifications";
@@ -231,6 +240,9 @@ export type LineWebhookProcessorDependencies = {
   findActiveCustomerIdByLineUserId: typeof findActiveCustomerIdByLineUserId;
   /** Optional override; resolves whether the LINE user may see real prices. */
   resolveLinePriceTier?: typeof resolveLinePriceTier;
+  /** Optional override; an unlinked customer's product turn goes to an admin
+   *  instead of being searched (lib/line-unlinked-customer.ts). */
+  isLineCustomerLinked?: typeof isLineCustomerLinked;
   getOrCreateLineConversation: typeof getOrCreateLineConversation;
   appendLineMessage: typeof appendLineMessage;
   updateLineConversationState: typeof updateLineConversationState;
@@ -333,6 +345,7 @@ const defaultDependencies: LineWebhookProcessorDependencies = {
   hasProcessedLineEvent,
   findActiveCustomerIdByLineUserId,
   resolveLinePriceTier,
+  isLineCustomerLinked,
   getOrCreateLineConversation,
   appendLineMessage,
   updateLineConversationState,
@@ -450,6 +463,29 @@ const STICKER_GREETING_REWAKE_MS = 6 * 60 * 60 * 1000; // 6h since the last cust
 const STICKER_GREETING_MESSAGE =
   "สวัสดีค่ะ 🙏 จูนยินดีช่วยดูแลค่ะ ต้องการอะไหล่แอร์หรือหม้อน้ำรถยนต์ รบกวนแจ้งยี่ห้อ/รุ่นรถ ปีรถ และอะไหล่ที่ต้องการได้เลยนะคะ เดี๋ยวจูนช่วยหาให้ค่ะ 😊";
 
+/** Whether this turn's customer is linked to a shop customer. A failed lookup
+ *  counts as not linked: the replies for that case are neutral and hand off to a
+ *  human, while a wrong "linked" would show products to an unknown contact. */
+async function resolveCustomerLinked(
+  input: ProcessLineAiReplyInput,
+  dependencies: LineWebhookProcessorDependencies,
+): Promise<boolean> {
+  try {
+    return await (dependencies.isLineCustomerLinked ?? isLineCustomerLinked)({
+      lineUserId: input.lineUserId,
+      conversationId: input.conversation.id,
+    });
+  } catch (error) {
+    console.warn("[line-webhook] customer link check failed:", describeError(error));
+    fireAndForgetAudit(dependencies, {
+      conversationId: input.conversation.id,
+      action: LINE_CUSTOMER_LINK_CHECK_FAILED_AUDIT_ACTION,
+      payload: { lineEventId: input.lineEventId },
+    });
+    return false;
+  }
+}
+
 async function handleStickerEvent(
   input: ProcessLineAiReplyInput,
   config: LineWebhookProcessorConfig,
@@ -476,20 +512,23 @@ async function handleStickerEvent(
 
   let replied = false;
   if (shouldGreet && input.replyToken && config.channelAccessToken) {
+    const greeting = (await resolveCustomerLinked(input, dependencies))
+      ? STICKER_GREETING_MESSAGE
+      : LINE_UNLINKED_GREETING_REPLY;
     const outboundMessage = await dependencies.appendLineMessage({
       conversationId: input.conversation.id,
       lineUserId: input.lineUserId,
       direction: LineMessageDirection.OUTBOUND_AI,
       messageType: input.messageType,
       intent: LineIntent.GREETING,
-      text: STICKER_GREETING_MESSAGE,
+      text: greeting,
       deliveryMode: LineDeliveryMode.REPLY,
       deliveryStatus: LineDeliveryStatus.PENDING,
     });
     await dependencies.replyLineMessage({
       channelAccessToken: config.channelAccessToken,
       replyToken: input.replyToken,
-      messages: [textMessage(STICKER_GREETING_MESSAGE)],
+      messages: [textMessage(greeting)],
     });
     await dependencies.markOutboundLineMessageSent({
       messageId: outboundMessage.id,
@@ -559,25 +598,93 @@ async function deliverLineAiText(
   return true;
 }
 
+type EarlyHandoffContext = { conversationBlocked: boolean; pipelineStartedAtMs: number };
+
+/** What an early hand-off (one that skips the search pipeline) says and records. */
+type EarlyHandoff = {
+  text: string;
+  intent: LineIntent;
+  reason: string;
+  auditAction: string;
+  auditPayload: Record<string, string | number | null>;
+};
+
 /**
  * An image in this turn was not read before the image-read deadline (Gemini slow
  * or hung). Owner rule 2026-11-05: hand the turn to an admin, never classify or
- * search a half-read turn. When the bot may speak it sends a short neutral
- * acknowledgement; the same text is stored as the suggestion, the conversation
- * waits for an admin, and admins are alerted (deduped per conversation, the same
- * as every other hand-off).
+ * search a half-read turn.
  */
 async function handleImageReadTimeoutHandoff(
   input: ProcessLineAiReplyInput,
   config: LineWebhookProcessorConfig,
   dependencies: LineWebhookProcessorDependencies,
-  context: { conversationBlocked: boolean; pipelineStartedAtMs: number },
+  context: EarlyHandoffContext,
+): Promise<{ replied: boolean }> {
+  return handOffTurnToAdmin(input, config, dependencies, context, {
+    text: CHAT_IMAGE_READ_TIMEOUT_HANDOFF_REPLY,
+    intent: input.route.intent,
+    reason: IMAGE_READ_TIMEOUT_HANDOFF_REASON,
+    auditAction: IMAGE_READ_TIMEOUT_HANDOFF_AUDIT_ACTION,
+    auditPayload: {
+      timedOutImageCount: input.imageReadTimeout?.timedOutImageCount ?? 0,
+      elapsedMs: input.imageReadTimeout?.elapsedMs ?? null,
+    },
+  });
+}
+
+/**
+ * A product turn from a customer who is not linked to the shop. Owner rule
+ * 2026-12-28: no product search — acknowledge and hand off. A newer message that
+ * arrived meanwhile aborts the turn first, so a burst still gets a single reply.
+ */
+async function handleUnlinkedProductHandoff(
+  input: ProcessLineAiReplyInput,
+  config: LineWebhookProcessorConfig,
+  dependencies: LineWebhookProcessorDependencies,
+  context: EarlyHandoffContext & { intent: LineIntent },
+): Promise<{ replied: boolean; aborted?: typeof COALESCE_ABORTED }> {
+  if (!context.conversationBlocked && input.shouldAbortBeforeSend) {
+    const abort = await input.shouldAbortBeforeSend().catch(() => false);
+    if (abort) {
+      fireAndForgetAudit(dependencies, {
+        conversationId: input.conversation.id,
+        action: "AI_COALESCE_ABORTED",
+        payload: { lineEventId: input.lineEventId, reason: LINE_UNLINKED_PRODUCT_HANDOFF_REASON },
+      });
+      await dependencies.updateLineAiJob(input.jobId, {
+        status: LineAiJobStatus.COMPLETED,
+        result: { action: "coalesce_aborted", replied: false },
+        finishedAt: new Date(),
+      });
+      return { replied: false, aborted: COALESCE_ABORTED };
+    }
+  }
+  return handOffTurnToAdmin(input, config, dependencies, context, {
+    text: LINE_UNLINKED_PRODUCT_HANDOFF_REPLY,
+    intent: context.intent,
+    reason: LINE_UNLINKED_PRODUCT_HANDOFF_REASON,
+    auditAction: LINE_UNLINKED_PRODUCT_HANDOFF_AUDIT_ACTION,
+    auditPayload: { messageType: input.messageType },
+  });
+}
+
+/**
+ * Hands a turn to an admin without running the search pipeline. When the bot may
+ * speak it sends the acknowledgement; the same text is stored as the suggestion,
+ * the conversation waits for an admin, and admins are alerted (deduped per
+ * conversation, the same as every other hand-off).
+ */
+async function handOffTurnToAdmin(
+  input: ProcessLineAiReplyInput,
+  config: LineWebhookProcessorConfig,
+  dependencies: LineWebhookProcessorDependencies,
+  context: EarlyHandoffContext,
+  handoff: EarlyHandoff,
 ): Promise<{ replied: boolean }> {
   const autoReplyEnabled = config.autoReplyEnabled ?? LINE_AI_SETTINGS_DEFAULTS.autoReplyEnabled;
   const dryRun = config.dryRun ?? LINE_AI_SETTINGS_DEFAULTS.dryRun;
   const mayHandOff = autoReplyEnabled && !dryRun && !context.conversationBlocked;
-  const text = CHAT_IMAGE_READ_TIMEOUT_HANDOFF_REPLY;
-  const intent = input.route.intent;
+  const { text, intent, reason } = handoff;
 
   const deliveryMode = !mayHandOff
     ? LineDeliveryMode.NONE
@@ -593,10 +700,8 @@ async function handleImageReadTimeoutHandoff(
     replied,
   };
 
-  await recordImageReadTimeoutDecision(input, dependencies, {
+  await recordEarlyHandoffDecision(input, dependencies, handoff, {
     ...decision,
-    text,
-    intent,
     pipelineDurationMs: Date.now() - context.pipelineStartedAtMs,
   });
   if (mayHandOff) {
@@ -605,7 +710,7 @@ async function handleImageReadTimeoutHandoff(
       buildLineConversationStatePatch({
         type: "waiting_admin",
         at: new Date(),
-        reason: IMAGE_READ_TIMEOUT_HANDOFF_REASON,
+        reason,
       }),
     );
   }
@@ -613,33 +718,32 @@ async function handleImageReadTimeoutHandoff(
 
   await dependencies.updateLineAiJob(input.jobId, {
     status: LineAiJobStatus.COMPLETED,
-    result: { ...decision, reason: IMAGE_READ_TIMEOUT_HANDOFF_REASON },
+    result: { ...decision, reason },
     finishedAt: new Date(),
   });
   return { replied };
 }
 
-/** Suggestion row + audit rows for an image-read-timeout hand-off. */
-async function recordImageReadTimeoutDecision(
+/** Suggestion row + audit rows for an early hand-off. */
+async function recordEarlyHandoffDecision(
   input: ProcessLineAiReplyInput,
   dependencies: LineWebhookProcessorDependencies,
+  handoff: EarlyHandoff,
   decision: {
     action: string;
     deliveryMode: LineDeliveryMode;
     replied: boolean;
-    text: string;
-    intent: LineIntent;
     pipelineDurationMs: number;
   },
 ): Promise<void> {
   await dependencies.storeLineAiSuggestion({
     conversationId: input.conversation.id,
     lineMessageId: input.inboundMessage.id,
-    intent: decision.intent,
-    suggestedReply: decision.text,
+    intent: handoff.intent,
+    suggestedReply: handoff.text,
     confidence: LineAiConfidence.ADMIN_REQUIRED,
     matchedProducts: null,
-    reasoningSummary: IMAGE_READ_TIMEOUT_HANDOFF_REASON,
+    reasoningSummary: handoff.reason,
     status: decision.replied ? LineAiSuggestionStatus.SENT : LineAiSuggestionStatus.DRAFT,
     deliveryMode: decision.deliveryMode,
     sentAt: decision.replied ? new Date() : null,
@@ -651,17 +755,16 @@ async function recordImageReadTimeoutDecision(
       lineEventId: input.lineEventId,
       action: decision.action,
       deliveryMode: decision.deliveryMode,
-      reason: IMAGE_READ_TIMEOUT_HANDOFF_REASON,
+      reason: handoff.reason,
       pipelineDurationMs: decision.pipelineDurationMs,
     },
   });
   fireAndForgetAudit(dependencies, {
     conversationId: input.conversation.id,
-    action: IMAGE_READ_TIMEOUT_HANDOFF_AUDIT_ACTION,
+    action: handoff.auditAction,
     payload: {
       lineEventId: input.lineEventId,
-      timedOutImageCount: input.imageReadTimeout?.timedOutImageCount ?? 0,
-      elapsedMs: input.imageReadTimeout?.elapsedMs ?? null,
+      ...handoff.auditPayload,
       delivered: decision.replied,
     },
   });
@@ -1523,6 +1626,14 @@ export async function processLineAiReply(
       return priceTierPromise;
     };
 
+    // Looked up at most once per turn, and only by the turns that need it
+    // (product, greeting, shop info).
+    let customerLinkedPromise: Promise<boolean> | null = null;
+    const getIsCustomerLinked = (): Promise<boolean> => {
+      customerLinkedPromise ??= resolveCustomerLinked(input, dependencies);
+      return customerLinkedPromise;
+    };
+
     // Recent turns power both the reply's short-term memory and the search context.
     // (Level 1) Bound them to the CURRENT session — a long idle gap starts a new
     // session, so the classifier can't consolidate a subject from a previous,
@@ -1882,6 +1993,19 @@ export async function processLineAiReply(
     // ("ร้านแม่ดีป่ะครับ" → "ไม่ใช่ร้านแม่ค่ะ"). The hand-off is the
     // OFF_TOPIC_HANDOFF forced response further down.
     const offTopicHandoff = isTextTurn && (group === "smalltalk" || group === "out_of_scope");
+
+    // Owner rule 2026-12-28: a customer who is not linked to the shop gets no product
+    // search. Every product turn (text, part photo, "มีของไหม", broad opener) stops
+    // here, before the multi-subject path, the asks and the search below.
+    if (group === "product" && !(await getIsCustomerLinked())) {
+      return await handleUnlinkedProductHandoff(input, config, dependencies, {
+        conversationBlocked,
+        pipelineStartedAtMs,
+        intent: route.intent,
+      });
+    }
+    // The generated greeting offers to look parts up, so they get a fixed one.
+    const unlinkedGreeting = group === "greeting" && !(await getIsCustomerLinked());
 
     // B2c — multi-subject: the customer asked for ≥2 DISTINCT part types in one
     // turn ("คอมแอร์กับคอยเย็น D-Max"). Answer each category in its own block
@@ -3336,6 +3460,7 @@ export async function processLineAiReply(
       !conversationBlocked &&
       !directNoMatchHandoff &&
       !postSearchDeliveryFallback &&
+      !unlinkedGreeting &&
       (route.intent === LineIntent.PRODUCT_INQUIRY_TEXT ||
         route.intent === LineIntent.PART_IMAGE_INQUIRY ||
         route.intent === LineIntent.GREETING);
@@ -3478,6 +3603,7 @@ export async function processLineAiReply(
       liveMode && route.intent === LineIntent.SHOP_INFO
         ? buildChatShopInfoMessage(
             await (dependencies.getPublicSiteConfig ?? getPublicSiteConfig)(),
+            (await getIsCustomerLinked()) ? "bot" : "admin",
           )
         : "";
 
@@ -3838,7 +3964,13 @@ export async function processLineAiReply(
                   reason: "OTHER_ASK_DETAILS",
                   handoff: false,
                 }
-              : null;
+              : liveMode && unlinkedGreeting
+                ? {
+                    message: LINE_UNLINKED_GREETING_REPLY,
+                    reason: LINE_UNLINKED_GREETING_REASON,
+                    handoff: false,
+                  }
+                : null;
 
     let suggestion: {
       suggestedReply: string;

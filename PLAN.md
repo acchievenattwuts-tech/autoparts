@@ -1570,6 +1570,15 @@
 - [x] S9: `es-toolkit` 1.54.0 · ตรึง GitHub Actions ด้วย commit SHA · เพิ่ม [dependabot.yml](.github/dependabot.yml) และไม่ให้ Vercel build branch ของ Dependabot
 - [x] Tests: `db-tls.test.ts`, `auth-user-state.golden.test.ts`, เพิ่มเคส cookie ปลอมใน `proxy-auth-gate.test.ts` และ `auth-session-check-failed.test.ts`
 
+## LINE: ลูกค้าที่ยังไม่ผูกเบอร์ ไม่ค้นหาสินค้า ส่งเรื่องให้แอดมิน (2026-12-28)
+
+- บริบท: เจ้าของสั่งว่าลูกค้า LINE OA ที่ยังไม่ผูกกับร้าน บอทไม่ต้องค้นหาสินค้า · แทนพฤติกรรมฝั่ง LINE ของข้อ "11. แจ้งราคาพิเศษให้ลูกค้าใหม่บนแชท" (2026-07-19) · **เฉพาะ LINE** Messenger คงเดิม
+- [x] ทุกข้อความกลุ่มสินค้า (พิมพ์ถาม, รูปอะไหล่, "มีของไหม", ถามกว้างๆ, หลายรายการ) หยุดก่อนค้นหาใน [line-webhook-processor.ts](lib/line-webhook-processor.ts) → ข้อความรับเรื่อง 1 ข้อความ + ห้องรอแอดมิน + กระดิ่งและ Telegram · audit `AI_UNLINKED_CUSTOMER_PRODUCT_HANDOFF`
+- [x] นับว่า "ผูกแล้ว" = ผูกเบอร์เองใน LINE หรือแอดมินผูกให้ในหน้าแชท และลูกค้ายังเปิดใช้งาน แม้ไม่ได้กำหนดประเภทลูกค้า (`isLineCustomerLinked` ใน [line-customer-linkage.ts](lib/line-customer-linkage.ts)) · ตรวจไม่สำเร็จ = ถือว่ายังไม่ผูก
+- [x] ข้อความที่เจ้าของยืนยันอยู่ใน [line-unlinked-customer.ts](lib/line-unlinked-customer.ts) (รับเรื่อง, คำทักทาย ใช้กับสติกเกอร์ด้วย) และ [shop-info.ts](lib/chat-core/shop-info.ts) (ท้ายข้อมูลร้าน)
+- [x] คงเดิม: คำถามทั่วไป, สลิป, จัดส่ง, เคลม และลูกค้าที่ผูกแล้วทั้งหมด (ผูกแล้วแต่ไม่มีประเภทลูกค้ายังเห็นราคาปกติ + ข้อความราคาพิเศษ)
+- [x] Tests: `line-customer-linkage.test.ts`, LINE +16 ใน `line-webhook-processor.test.ts`, +1 ใน `line-webhook-coalesce.test.ts`
+
 ## How To Use This Repo As AI
 1. อ่าน [AGENTS.md](/D:/autoparts/AGENTS.md) ก่อนเสมอ
 2. อ่านไฟล์นี้เพื่อดู current focus และ source of truth

@@ -212,6 +212,8 @@ function createCoalesceHarness(options?: {
     classifyPurchaseIntent: async () => false,
     // WHOLESALE → salePrice shown (mirrors the processor test harness default).
     resolveLinePriceTier: async () => "WHOLESALE",
+    // Linked: an unlinked customer's product turn never reaches the search.
+    isLineCustomerLinked: async () => true,
     answerFromChatFaq: async () => ({ answered: false, reply: "" }),
     extractChatSearchIntent: async (input) =>
       typeof options?.textIntent === "function"
@@ -1353,4 +1355,28 @@ test("#163 coalesced ingest writes the per-event job COMPLETED in one insert", a
     !jobUpdates.some((patch) => (patch as { result?: { action?: string } }).result?.action === "coalesced_ingest"),
     "no follow-up UPDATE round-trip",
   );
+});
+
+test("coalescing: an unlinked customer who types again mid-turn still gets one hand-off reply", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, state, dependencies } = createCoalesceHarness();
+  dependencies.isLineCustomerLinked = async () => false;
+  let classifications = 0;
+  dependencies.extractChatSearchIntent = async () => {
+    classifications += 1;
+    if (classifications === 1) state.seq += 1; // a newer message lands while the first pass runs
+    return productIntent({ query: "คอมแอร์ vios", partType: "คอมแอร์", carModel: "Vios" });
+  };
+
+  await processLineWebhookPayload(
+    { events: [textEvent("e1", "คอมแอร์วีออส")] },
+    { ...baseConfig, receivedAt: new Date() },
+    dependencies,
+  );
+
+  assert.equal(classifications, 2, "the aborted pass is re-run with the merged turn");
+  assert.equal(calls.replies.length, 1);
+  assert.match(calls.replies[0] ?? "", /จูนขอส่งเรื่องให้แอดมินเช็กสินค้าและราคาให้/);
+  assert.deepEqual(calls.searches, []);
+  assert.equal(calls.statePatches.filter((patch) => patch === "waiting_admin").length, 1);
 });

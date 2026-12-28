@@ -138,6 +138,9 @@ function createProcessorTestDeps(input?: {
   duplicateEventIds?: string[];
   conversationStatus?: LineConversationAiStatus;
   linkedCustomerId?: string | null;
+  /** Whether the customer is linked to the shop. Defaults to true: only a linked
+   *  customer's product turn reaches the search pipeline most tests exercise. */
+  customerLinked?: boolean;
   priceTier?: "UNLINKED" | "RETAIL" | "WHOLESALE";
   imageKind?: "part_image" | "payment_slip" | "unknown_image";
   imageConfidence?: "LOW" | "MEDIUM" | "HIGH";
@@ -237,6 +240,7 @@ function createProcessorTestDeps(input?: {
     // Default to WHOLESALE so existing structural tests keep their original prices;
     // retail-tier behavior is covered by dedicated cases that pass priceTier: "RETAIL".
     resolveLinePriceTier: async () => input?.priceTier ?? "WHOLESALE",
+    isLineCustomerLinked: async () => input?.customerLinked ?? true,
     getOrCreateLineConversation: async (conversationInput) => {
       calls.conversationInputs.push({
         lineUserId: conversationInput.lineUserId,
@@ -2377,10 +2381,10 @@ test("retail-tier customer naming a product + price → shows cards then hands o
   assert.equal(calls.notifyHandoffs.length, 1, "admin notified once");
 });
 
-test("unlinked customer sees retail price + a note that it is not the discounted price", async () => {
+test("linked customer without an active customer type sees retail price + a note that it is not the discounted price", async () => {
   const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
   const { calls, dependencies } = createProcessorTestDeps({
-    priceTier: "UNLINKED", // ยังไม่ผูกบัญชีกับระบบร้าน
+    priceTier: "UNLINKED", // ผูกเบอร์แล้ว แต่ยังไม่ได้กำหนดประเภทลูกค้า
     consolidatedQuery: "คอยเย็นวีโก้",
     intentPartType: "คอยล์เย็น",
     intentCarModel: "Vigo",
@@ -4894,4 +4898,191 @@ test("part mention: a detail-only follow-up keeps the carried part without a que
   assert.equal(calls.searches.length, 1);
   assert.equal(calls.searchFitmentHints[0]?.categoryName, "คอยล์ร้อน (Condenser)", "not the evaporator");
   assert.equal(calls.savedFrames.at(-1)?.partType, "แผงแอร์");
+});
+
+// ── Customer not linked to the shop (owner rule 2026-12-28) ─────────────────
+// No product search: one approved acknowledgement, the room waits for an admin.
+const UNLINKED_PRODUCT_REPLY =
+  "รับทราบค่ะ 🙏 จูนขอส่งเรื่องให้แอดมินเช็กสินค้าและราคาให้นะคะ เดี๋ยวแอดมินตอบกลับทางแชทนี้ค่ะ 😊";
+const UNLINKED_GREETING_REPLY =
+  "สวัสดีค่ะ 😊 ศรีวรรณอะไหล่แอร์ยินดีให้บริการค่ะ\n" +
+  "ต้องการอะไหล่ตัวไหน แจ้งรุ่นรถ ปีรถ หรือส่งรูปอะไหล่เดิมไว้ในแชทนี้ได้เลยนะคะ เดี๋ยวจูนส่งเรื่องให้แอดมินเช็กสินค้าและราคาให้ค่ะ 🙏";
+const VIOS_COMPRESSOR = {
+  customerLinked: false,
+  consolidatedQuery: "คอมแอร์ vios",
+  intentPartType: "คอมแอร์",
+  intentCarModel: "Vios",
+  intentPartKind: "fitment" as const,
+  fitmentFilters: { categoryName: "คอมเพรสเซอร์แอร์ (Compressor)", carModelName: "Vios" },
+};
+
+function assertUnlinkedProductHandoff(calls: TestCalls): void {
+  assert.deepEqual(calls.searches, [], "no product search");
+  assert.deepEqual(calls.replies.map((reply) => reply.texts), [[UNLINKED_PRODUCT_REPLY]], "one approved bubble only");
+  assert.ok(calls.statePatchTypes.includes("waiting_admin"), "room waits for an admin");
+  assert.equal(calls.notifyHandoffs.length, 1, "admin alerted once");
+  assert.ok(calls.auditActions.includes("AI_UNLINKED_CUSTOMER_PRODUCT_HANDOFF"));
+}
+
+const UNLINKED_PRODUCT_TEXTS: Array<{ name: string; text: string; deps: Parameters<typeof createProcessorTestDeps>[0] }> = [
+  { name: "part + car", text: "คอมแอร์วีออสมีไหมครับ", deps: VIOS_COMPRESSOR },
+  { name: "part + car + price", text: "คอมแอร์วีออสราคาเท่าไหร่ครับ", deps: VIOS_COMPRESSOR },
+  { name: "part without a car (no ask)", text: "คอมแอร์", deps: { ...VIOS_COMPRESSOR, consolidatedQuery: "คอมแอร์", intentCarModel: null } },
+  { name: "broad opener (no ask)", text: "สอบถามอะไหล่รถครับ", deps: { customerLinked: false, consolidatedQuery: "อะไหล่รถ", intentPartType: "อะไหล่รถ" } },
+  { name: "bare stock question", text: "มีของไหมครับ", deps: { customerLinked: false, consolidatedQuery: "มีของไหม" } },
+  { name: "classifier down", text: "คอมแอร์วีออส", deps: { customerLinked: false } },
+];
+for (const { name, text, deps } of UNLINKED_PRODUCT_TEXTS) {
+  test(`unlinked customer: ${name} goes to an admin without a search`, async () => {
+    const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+    const { calls, dependencies } = createProcessorTestDeps(deps);
+    dependencies.generateChatSuggestion = async () => {
+      throw new Error("the reply must not be generated");
+    };
+
+    const result = await processLineWebhookPayload(textPayload(text), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+    assert.equal(result.repliedCount, 1);
+    assertUnlinkedProductHandoff(calls);
+  });
+}
+
+test("unlinked customer: two parts in one message get one acknowledgement, not one block each", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps(VIOS_COMPRESSOR);
+  dependencies.detectChatMultiSubjects = async () => {
+    throw new Error("multi-subject detection must not run");
+  };
+
+  await processLineWebhookPayload(textPayload("คอมแอร์กับคอยล์เย็นวีออส"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assertUnlinkedProductHandoff(calls);
+});
+
+test("unlinked customer: a part photo goes to an admin without a search", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps({
+    customerLinked: false,
+    imageKind: "part_image",
+    imageHints: ["คอมแอร์"],
+    imagePartType: "คอมแอร์",
+    imagePartNumber: "447220-1234",
+    catalogCodes: ["447220-1234"],
+  });
+
+  await processLineWebhookPayload(
+    imagePayload(),
+    { ...LIVE_CONFIG, imageSearchEnabled: true, receivedAt: new Date() },
+    dependencies,
+  );
+
+  assertUnlinkedProductHandoff(calls);
+});
+
+test("unlinked customer: a room an admin already owns stays silent and is not searched", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps({
+    ...VIOS_COMPRESSOR,
+    conversationStatus: LineConversationAiStatus.WAITING_ADMIN,
+  });
+
+  await processLineWebhookPayload(textPayload("คอมแอร์วีออส"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.deepEqual(calls.replies, []);
+  assert.deepEqual(calls.searches, []);
+  assert.ok(!calls.statePatchTypes.includes("waiting_admin"));
+});
+
+test("unlinked customer: dry-run sends nothing and does not freeze the room", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps(VIOS_COMPRESSOR);
+
+  await processLineWebhookPayload(textPayload("คอมแอร์วีออส"), { ...LIVE_CONFIG, dryRun: true, receivedAt: new Date() }, dependencies);
+
+  assert.deepEqual(calls.replies, []);
+  assert.deepEqual(calls.searches, []);
+  assert.ok(!calls.statePatchTypes.includes("waiting_admin"));
+});
+
+test("a failed link lookup is treated as unlinked and audited", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps(VIOS_COMPRESSOR);
+  dependencies.isLineCustomerLinked = async () => {
+    throw new Error("database unavailable");
+  };
+
+  await processLineWebhookPayload(textPayload("คอมแอร์วีออส"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assertUnlinkedProductHandoff(calls);
+  assert.ok(calls.auditActions.includes("CUSTOMER_LINK_CHECK_FAILED"));
+});
+
+test("unlinked customer: a greeting gets the approved text and the AI stays active", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps({ customerLinked: false, nonProductTurn: true, intentGroup: "greeting" });
+  dependencies.generateChatSuggestion = async () => {
+    throw new Error("the greeting must not be generated");
+  };
+
+  await processLineWebhookPayload(textPayload("สวัสดีครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.deepEqual(calls.replies.map((reply) => reply.texts), [[UNLINKED_GREETING_REPLY]]);
+  assert.ok(!calls.statePatchTypes.includes("waiting_admin"));
+  assert.equal(calls.notifyHandoffs.length, 0);
+});
+
+test("linked customer: a greeting is still generated by the AI", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const { calls, dependencies } = createProcessorTestDeps({ nonProductTurn: true, intentGroup: "greeting" });
+  dependencies.generateChatSuggestion = async () => stubChatSuggestion();
+
+  await processLineWebhookPayload(textPayload("สวัสดีครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, dependencies);
+
+  assert.equal(calls.replies[0]?.text, stubChatSuggestion().suggestedReply);
+});
+
+test("an opening sticker greets an unlinked customer with the approved text", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const unlinked = createProcessorTestDeps({ customerLinked: false, lastCustomerMessageAt: null });
+  const linked = createProcessorTestDeps({ lastCustomerMessageAt: null });
+
+  await processLineWebhookPayload(stickerPayload(), { ...LIVE_CONFIG, receivedAt: new Date() }, unlinked.dependencies);
+  await processLineWebhookPayload(stickerPayload(), { ...LIVE_CONFIG, receivedAt: new Date() }, linked.dependencies);
+
+  assert.equal(unlinked.calls.replies[0]?.text, UNLINKED_GREETING_REPLY);
+  assert.match(linked.calls.replies[0]?.text ?? "", /เดี๋ยวจูนช่วยหาให้ค่ะ/);
+});
+
+test("shop info keeps the shop details and only changes who checks the part for an unlinked customer", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const unlinked = createProcessorTestDeps({ customerLinked: false });
+  const linked = createProcessorTestDeps();
+
+  await processLineWebhookPayload(textPayload("ร้านเปิดกี่โมงคะ"), { ...LIVE_CONFIG, receivedAt: new Date() }, unlinked.dependencies);
+  await processLineWebhookPayload(textPayload("ร้านเปิดกี่โมงคะ"), { ...LIVE_CONFIG, receivedAt: new Date() }, linked.dependencies);
+
+  const unlinkedLines = (unlinked.calls.replies[0]?.text ?? "").split("\n");
+  const linkedLines = (linked.calls.replies[0]?.text ?? "").split("\n");
+  assert.deepEqual(unlinkedLines.filter((line) => !linkedLines.includes(line)), [
+    "ถ้าต้องการสอบถามอะไหล่แอร์หรือหม้อน้ำรถยนต์ รบกวนแจ้ง 3 อย่างนี้",
+    "เดี๋ยวจูนส่งเรื่องให้แอดมินเช็กสินค้าและราคาให้ค่ะ 👇",
+  ]);
+  assert.deepEqual(linkedLines.filter((line) => !unlinkedLines.includes(line)), [
+    "ถ้าต้องการให้จูนช่วยค้นหาอะไหล่แอร์หรือหม้อน้ำรถยนต์ รบกวนแจ้ง 3 อย่างนี้",
+    "เดี๋ยวจูนค้นให้ทันทีเลยค่ะ 👇",
+  ]);
+  assert.match(unlinked.calls.replies[0]?.text ?? "", /08:30 - 18:00/);
+  assert.ok(!unlinked.calls.statePatchTypes.includes("waiting_admin"));
+});
+
+test("unlinked customer: payment slips and claims keep their own acknowledgement", async () => {
+  const { processLineWebhookPayload } = await import("@/lib/line-webhook-processor");
+  const slip = createProcessorTestDeps({ customerLinked: false, imageKind: "payment_slip" });
+  const claim = createProcessorTestDeps({ customerLinked: false });
+
+  await processLineWebhookPayload(imagePayload(), { ...LIVE_CONFIG, receivedAt: new Date() }, slip.dependencies);
+  await processLineWebhookPayload(textPayload("ขอเคลมสินค้าครับ"), { ...LIVE_CONFIG, receivedAt: new Date() }, claim.dependencies);
+
+  assert.match(slip.calls.replies[0]?.text ?? "", /ได้รับสลิปเรียบร้อยแล้ว/);
+  assert.match(claim.calls.replies[0]?.text ?? "", /ประกันหรือการคืนสินค้า/);
 });
